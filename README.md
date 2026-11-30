@@ -2,21 +2,15 @@
 
 **Shopify ↔ eBay listing automation for UsedCameraGear.com**
 
-> **Current direction (2026-08-11):** ProductPipeline is the intended safe, simple replacement for Shopify Marketplace Connect's Used Camera Gear eBay integration. Marketplace Connect remains the incumbent during a gated migration; ProductPipeline must not perform live writes or historical order backfill until the per-responsibility parity, canary, reconciliation, rollback, and approval requirements in `PROJECT_BRAIN.md` pass. AI/product-enrichment is legacy scope. Agents and maintainers must read `AGENTS.md` and `PROJECT_BRAIN.md` before making changes.
+## Start here
 
-> **Enforced application state:** ProductPipeline is hard-coded in shadow read-only mode. Marketplace Connect owns production order import, price, and inventory; every non-read `/api` request is denied, background writers are unmounted, and low-level commerce writers fail closed. See [`docs/WRITER_QUARANTINE.md`](docs/WRITER_QUARANTINE.md) for operator behavior, enforcement layers, and proof limits.
+- **Setting up a teammate or a new computer?** Follow the [team onboarding guide](docs/TEAM_ONBOARDING.md) for account invitations, a clean clone, the local checks and the first Codex prompt.
+- **Working on the project?** Read the root [AGENTS.md](AGENTS.md), the [brain maintenance protocol](PROJECT_BRAIN.md#12-agent-handoff-and-update-protocol) and the [latest dated handoff](PROJECT_BRAIN.md#current-handoff). Find implementation history under [Recent Changes](PROJECT.md#recent-changes).
+- **Checking production?** ProductPipeline manages listings, price, inventory, fulfillment and new-order import through scoped operations. See the handoff for deployment evidence and open issues. Historical order backfill is prohibited.
 
-> **Evidence state:** The embedded runtime exposes only authenticated, redacted shadow reads. The operator reconciler accepts strict version-2 offline evidence with independent Shopify, eBay, Marketplace Connect, and ProductPipeline provenance. No authoritative Shopify/eBay snapshot or current Marketplace Connect export has been captured yet, so parity and every canary remain blocked. See [`docs/READ_ONLY_PARITY.md`](docs/READ_ONLY_PARITY.md).
+## Earlier migration and CLI reference
 
-> **Migration state:** The repository contains an unwired, separate control-plane persistence foundation for account-scoped identities, immutable order watermarks, idempotency, approvals, jobs, reconciliation, and audit evidence. Production-scoped state remains intentionally inert: it cannot establish a ProductPipeline watermark, transfer writer ownership, reserve execution, or authorize a canary. See [`docs/MIGRATION_STATE.md`](docs/MIGRATION_STATE.md).
-
-> **Migration administration:** A separate `migration-admin` CLI can preview one explicit local initialization, create the inert store only after exact scope-digest confirmation, and verify it read-only. The existing status endpoint and five-page UI can project that local state only when explicitly configured; they never expose a writer or claim platform parity. See [`docs/MIGRATION_ADMIN.md`](docs/MIGRATION_ADMIN.md).
-
-> **Authoritative-read capture foundation:** A separate operator CLI can validate ephemeral read authority, collect one bounded Shopify or eBay source snapshot, and write one signed private local artifact. It has no OAuth acquisition/refresh or commerce writer. The implementation has fixture proof only; no live capture or parity claim exists yet. Marketplace Connect still requires a fresh independently signed UI/support attestation. See [`docs/AUTHORITATIVE_READ_CAPTURE.md`](docs/AUTHORITATIVE_READ_CAPTURE.md).
-
-> Formerly "ebay-sync-app" / "Product Bridge". The current GitHub repository name is `product-pipeline`; a future product rename is anticipated but not authorized yet.
-
-Legacy implementation currently present: Lightspeed → Shopify → AI description → PhotoRoom images → eBay, plus Shopify/eBay sync functions. This does not define the target architecture or prove replacement of any live Marketplace Connect function.
+The material below preserves the original migration tools and legacy commands. Use the onboarding guide for development and the brain's §15 task router for the runbook that applies to an assigned operator task.
 
 ## Safe Operator CLI and Reconciliation
 
@@ -68,9 +62,9 @@ Shopify uses only pinned static Admin GraphQL read queries. eBay uses only exact
 | **Full sync** | Both directions | `ebaysync sync` |
 | **Watch mode** | Continuous polling | `ebaysync sync --watch 10` |
 
-## Quick Start
+## Historical CLI walkthrough
 
-> Historical application setup follows for repository context. In the current shadow phase, use only `npm run cli -- status` and the local operator commands above; action commands shown below are no longer registered.
+> These examples document the former application. For a working setup on a new computer, follow the [team onboarding guide](docs/TEAM_ONBOARDING.md).
 
 ```bash
 # Install dependencies
