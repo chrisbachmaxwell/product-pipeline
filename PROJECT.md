@@ -343,6 +343,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-11-30: Restore catalog refresh for inventories above 500 SKUs
+
+The last complete snapshot was November 27 at 22:15 UTC and contained 500 offer pages. On November 30, production eBay returned 501 inventory items across three pages. ProductPipeline stopped after 500 offer lookups, so the Listings page could only serve its last saved catalog and inventory alignment could not complete. The reader now makes one required offer lookup per enumerated SKU and allows up to 500 additional pages shared across the catalog. Regression tests cover the 501st SKU and exhaustion of the shared continuation limit.
+
 ### 2026-11-24: Publish All Re-Reads and Retries a Stale First-Draft Save (L134, incident #261)
 
 Publish All skipped `DSCRX1RM2B-U794` with "The draft could not be prepared (LISTING_DRAFT_STALE) — open the item and save it once." The prepare step reads the draft (`draftService.get`) and, when no revision exists, saves a pure-inherit first draft. The save re-reads the workspace and refuses with `LISTING_DRAFT_STALE` when the content digests or the latest revision differ from the read it was built from, for example after a webhook refresh or a concurrent save between the two reads. The prepare loop retried only catalog-unavailable refusals (#213), so a stale save ended the item at once. `src/server/publish-all.ts` now re-reads and prepares the draft once more right away (no catalog pause) on `LISTING_DRAFT_STALE`. A revision created in between is reused, and a moved basis is saved fresh. If the retry is stale too, the item fails closed with a reason that names the moving details and says the next run retries it. It no longer tells the operator to save by hand. No ceremony, preflight or dispatch runs before a draft is prepared. Regression: `src/server/publish-all-draft-stale.test.ts` uses the real reader, draft service and a temporary store. One stale save leads to a retry that publishes the item; repeated stale saves skip with no preflight.

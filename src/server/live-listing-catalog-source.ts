@@ -30,7 +30,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
  * standalone ceremony process otherwise repeats.
  */
 const INVENTORY_OFFER_READ_CONCURRENCY = 4;
-const MAX_INVENTORY_OFFER_PAGES = 500;
+const MAX_OFFER_CONTINUATION_PAGES = 500;
 /**
  * A deleted Inventory item can remain in eBay's bulk collection after its
  * exact resource is already gone (Brain L121). Only positive-stock Shopify
@@ -929,10 +929,9 @@ async function captureInventory(accessToken: string): Promise<{
   if (expectedItems === null || items.length !== expectedItems) deny();
 
   let offerPages = 0;
-  const reserveOfferPage = (): void => {
-    if (offerPages >= MAX_INVENTORY_OFFER_PAGES) deny();
-    offerPages += 1;
-  };
+  // Every enumerated SKU needs one lookup, even when it has zero offers.
+  // Only follow-up pages draw on the budget shared by all four workers.
+  let continuationPages = 0;
   const offersByItem: CapturedEbayOffer[][] = Array.from(
     { length: items.length },
     () => [],
@@ -951,7 +950,11 @@ async function captureInventory(accessToken: string): Promise<{
         let collected = 0;
         let offerOffset = 0;
         while (true) {
-          reserveOfferPage();
+          if (offerOffset > 0) {
+            if (continuationPages >= MAX_OFFER_CONTINUATION_PAGES) deny();
+            continuationPages += 1;
+          }
+          offerPages += 1;
           const query = new URLSearchParams({
             sku: item.sku,
             marketplace_id: EBAY_MARKETPLACE_ID,

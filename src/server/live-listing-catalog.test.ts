@@ -1096,7 +1096,7 @@ describe('strict live source parsers', () => {
     }
   });
 
-  it('keeps one shared 500-page Offer budget across concurrent workers', async () => {
+  it('reads the offers for every SKU when the inventory grows to 501 items', async () => {
     const skus = Array.from({ length: 501 }, (_, index) => `SKU-${index}`);
     globalThis.fetch = (async (rawUrl) => {
       const url = new URL(String(rawUrl));
@@ -1112,11 +1112,40 @@ describe('strict live source parsers', () => {
           } : {}),
         });
       }
-      return jsonResponse({ total: 0, offers: [] });
+      const sku = url.searchParams.get('sku');
+      return jsonResponse({ total: 1, offers: [{ offerId: sku, sku, marketplaceId: 'EBAY_US' }] });
+    }) as typeof fetch;
+    try {
+      const result = await LIVE_LISTING_CATALOG_SOURCE_TESTING.captureInventory('authority');
+      expect(result.itemPages).toBe(3);
+      expect(result.offerPages).toBe(skus.length);
+      expect(result.offers.map((offer) => offer.sku)).toEqual(skus);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('limits continuation reads to 500 shared pages across SKU workers', async () => {
+    let continuationReads = 0;
+    globalThis.fetch = (async (rawUrl) => {
+      const url = new URL(String(rawUrl));
+      if (url.pathname.endsWith('/inventory_item')) {
+        return jsonResponse({ total: 2, inventoryItems: [{ sku: 'FIRST' }, { sku: 'SECOND' }] });
+      }
+      const sku = url.searchParams.get('sku');
+      const offset = Number(url.searchParams.get('offset'));
+      if (offset > 0) continuationReads += 1;
+      url.searchParams.set('offset', String(offset + 1));
+      return jsonResponse({
+        total: 252,
+        offers: [{ offerId: `${sku}-${offset}`, sku, marketplaceId: 'EBAY_US' }],
+        ...(offset < 251 ? { next: url.toString() } : {}),
+      });
     }) as typeof fetch;
     try {
       await expect(LIVE_LISTING_CATALOG_SOURCE_TESTING.captureInventory('authority'))
         .rejects.toThrow('Live listing catalog is unavailable');
+      expect(continuationReads).toBe(500);
     } finally {
       globalThis.fetch = originalFetch;
     }
