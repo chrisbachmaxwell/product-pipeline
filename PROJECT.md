@@ -1,16 +1,17 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-11-18. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-11-30. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
 ## 1. Project Overview
 
-**ProductPipeline** (formerly "ebay-sync-app" / "Product Bridge") currently contains a broad listing, order-sync, AI-enrichment, image-processing, and ingestion application for **Pictureline's UsedCameraGear.com** store. Its authorized target is a safe, simple replacement for Shopify Marketplace Connect's Used Camera Gear eBay integration. Marketplace Connect is the verified current order importer and price/inventory synchronizer; it remains the incumbent until ProductPipeline passes the per-responsibility gates in `PROJECT_BRAIN.md`. AI/product-enrichment scope is slated for staged removal.
+**ProductPipeline** (formerly “ebay-sync-app” and “Product Bridge”) manages the Used Camera Gear Shopify–eBay integration. The [project brain](PROJECT_BRAIN.md#current-handoff) records which responsibilities the deployed service reports, the evidence for the current release and open checks. Use the [team onboarding guide](docs/TEAM_ONBOARDING.md) for developer setup.
 
-**Enforced current-source posture:** ProductPipeline is hard-coded to `shadow-read-only` for external commerce. Exact `POST /api/listing-draft` is the sole non-read exception and can append only a bounded local revision after exact-store Shopify-session authentication and stale-base checks. Every other non-read `/api` request is denied; provider writers, background writers, and webhook dispatch remain quarantined. See `docs/WRITER_QUARANTINE.md`. This is source behavior, not deployment or live-parity proof.
+The earlier architecture and feature inventory below document the system that preceded the migration. Use the dated evidence in the brain and current source when working on a live responsibility.
 
-**What it does:**
+**Historical feature inventory**
+
 - Watches a StyleShoots network drive for new product photos → auto-uploads to Shopify
 - Generates AI product descriptions via OpenAI GPT
 - Processes product images (background removal, templates) via self-hosted service or PhotoRoom API
@@ -117,7 +118,7 @@ Located at `~/projects/product-pipeline/image-service/` — a separate Python Fa
 
 DB location: `src/db/product-pipeline.db` (development); `/data/ebaysync.db` is the current Railway Production legacy-database contract. The older `~/.clawdbot/ebaysync.db` path is stale local-era documentation, not a Production target.
 
-## 3. Current State
+## 3. Historical Feature State
 
 ### Feature Status
 
@@ -248,7 +249,9 @@ Legacy local development may read `~/.clawdbot/credentials/` only when `NODE_ENV
 
 ## 6. How to Continue
 
-### Local Dev Setup
+### Historical local setup
+
+Use the [team onboarding guide](docs/TEAM_ONBOARDING.md) for current setup and CI commands. The examples below refer to the earlier application.
 
 ```bash
 cd ~/projects/product-pipeline
@@ -342,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-11-30: Shared project brain and teammate onboarding
+
+Reconciled the current handoff against GitHub and the public Railway health response, labeled earlier migration snapshots and recorded the outstanding operational health checks. Brain §12 describes how contributors maintain dated evidence, resolve simultaneous edits and hand off through Git. Added the [teammate setup and access guide](docs/TEAM_ONBOARDING.md) and linked it from the README and brain task router.
 
 ### 2026-11-30: Restore catalog refresh for inventories above 500 SKUs
 

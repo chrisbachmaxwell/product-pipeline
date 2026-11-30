@@ -1,6 +1,6 @@
 # Product Pipeline Project Brain
 
-> **New agent? Start with Section 16 ("State of the System — 2026-10-23")** for what is live today, how the app runs and heals itself, who merges what, and what is open. Then follow the Section 12 protocol and the Section 15 task router. Sections 13–14 and the older parts of 16 are the historical record and are retained as written. The Section 17 Learnings Log (L1–L122) is append-only; the newest entries are the most current detail.
+> **Start here.** Follow [§12 for every task](#12-agent-handoff-and-update-protocol), use the task router in §15, and read the [latest verified handoff in §16](#current-handoff). New teammates can follow the [computer and access setup guide](docs/TEAM_ONBOARDING.md). Sections 3–11 and 13–14 contain dated migration evidence. Use the dated handoff and its sources for present-tense claims. §17 preserves the numbered lessons.
 
 > Canonical orientation and handoff document for the Product Pipeline repository.
 > Initial architecture behavior was verified against `main` at `e6914f5657bf1d074dd8900ac7b6513f96654922` on 2026-08-11.
@@ -10,7 +10,7 @@
 
 ## 1. Authorized Product Direction
 
-ProductPipeline will replace Shopify Marketplace Connect for Used Camera Gear's eBay integration, while improving it with a simpler, operator-safe control plane.
+ProductPipeline manages the Used Camera Gear Shopify–eBay integration. Its original mandate was to replace Marketplace Connect one responsibility at a time, with explicit ownership and operator controls.
 
 The end-state product is responsible for:
 
@@ -22,7 +22,7 @@ The end-state product is responsible for:
 
 It is not an AI-agent product-enrichment application. AI description generation, image processing, chat-driven commands, StyleShoots ingestion, TradeInManager enrichment, and related automated publishing are legacy scope slated for staged removal.
 
-Replacement is an outcome, not the current state. Marketplace Connect is presently the verified owner of eBay-to-Shopify order import and has price and inventory sync enabled. ProductPipeline must remain read-only/shadow for those responsibilities until each responsibility passes its own parity, canary, reconciliation, approval, and rollback gates. It must not create, backfill, or replay Shopify orders before the order cutover.
+Marketplace Connect was the incumbent during migration. The deployed service reports the per-responsibility ownership listed in §16. Keep responsibilities in shadow until their parity, idempotency, canary, reconciliation, approval and rollback gates pass. Preserve one writer and keep historical orders permanently ineligible.
 
 Marketplace Connect may be disabled only after verified parity and explicit operator approval. Retiring or uninstalling it requires a specific later user authorization.
 
@@ -42,6 +42,8 @@ Use this precedence when sources disagree:
 The SQLite database is an application ledger/cache, not an authoritative catalog. Shopify is the source for Shopify product data; eBay is the source for actual eBay listing state. A `product_mappings` row alone does not prove that a live listing exists or is correct.
 
 ## 3. Non-Negotiable Safeguards
+
+These safeguards apply throughout migration and operations. References to the incumbent below describe the original cutover conditions. Use §16 for the latest recorded owners and order watermark.
 
 ### Order ownership and historical data
 
@@ -87,7 +89,9 @@ The SQLite database is an application ledger/cache, not an authoritative catalog
 - Do not remove legacy code until its route, scheduler, webhook, watcher, UI, CLI, import, database, and deployment dependencies are mapped.
 - Do not delete legacy database columns/tables during initial decommission; first stop writers and retain read-only evidence.
 
-### Enforced incumbent quarantine in current source
+### Incumbent quarantine at the August migration baseline
+
+The following observations describe the pre-cutover build. For current server entry points, ceremony ownership and the established order watermark, see §16.
 
 - `src/safety/writer-quarantine.ts` hard-codes ProductPipeline to `shadow-read-only`. Marketplace Connect remains the accepted production owner for eBay-to-Shopify order import, price, and inventory. There is no runtime flag, request confirmation, database setting, or test-mode exception that can enable those ProductPipeline writers.
 - Middleware denies every non-read request beneath `/api` with HTTP `423` before a legacy handler can run, except exact `POST /api/listing-draft`. That sole exception may append one bounded local revision after exact-store Shopify-session authentication and stale-base/revision checks; it has no provider, approval, Apply, Publish, price, inventory, order, or ownership effect. Other legacy API reads return `404`.
@@ -136,7 +140,7 @@ The Test Lane exists to accelerate safe implementation without turning productio
 - Do not run a live order canary until the explicit cutover watermark, durable external-ID idempotency, single-writer proof, reconciliation, audit, and rollback gates have passed. Only a post-watermark order can be eligible.
 - No live canary is authorized by this document or by successful local/sandbox tests.
 
-## 5. Verified Current Architecture
+## 5. Architecture at the August migration baseline
 
 The repository contains a TypeScript/Node application with Express 5, React 19/Vite, Shopify Polaris, SQLite through better-sqlite3/Drizzle, eBay and Shopify clients, a Commander CLI, and Railway/Docker configuration. It also includes committed `dist/` output, a Python/FastAPI `image-service/`, and a small `sync-agent/`.
 
@@ -244,7 +248,7 @@ The legacy implementation still contains a 24-hour default lookback, a seven-day
 
 Those defenses are historical defense-in-depth, not the active authorization boundary and not evidence that ProductPipeline is ready to own orders. Their inner semantics still have known weaknesses: a caller can select `dryRun: false` without the stronger documented confirmation, some duplicate lookup failures fail open, rate limiting is process-local, and remote creation plus local mapping is not atomic.
 
-### Current hard quarantine
+### Order quarantine at the August migration baseline
 
 - `syncOrders` denies at entry and `createShopifyOrder` independently denies before credential loading or network access.
 - Every non-read `/api` request except the exact local-draft append is denied before route logic, so direct import/sync endpoints cannot initiate work. The exception has no order or provider capability.
@@ -386,7 +390,7 @@ The separate `product-pipeline-evidence-capture` entrypoint provides only `prefl
 
 ## 11. Verified Facts Versus Unknowns
 
-### Verified in this repository snapshot
+### Verified in the August repository snapshot
 
 - The listing, order, enrichment, image, watcher, and TradeInManager domains coexist and are coupled.
 - Current source hard-codes ProductPipeline to shadow read-only for external commerce, rejects every non-read `/api` call except exact local-draft append, unmounts the scheduler/cloud watcher, prevents webhook dispatch/payload persistence, exposes only legacy CLI `status`, and gates the low-level external writer boundaries described above.
@@ -446,9 +450,19 @@ Every agent must:
 3. Separate documented intent, source-code behavior, local verification, deployed state, and live-system proof.
 4. Preserve unrelated work and stage only intended files.
 5. Never run order import/sync as a diagnostic or test.
-6. Record newly verified facts, decisions, material risks, and unresolved unknowns here when they affect future work.
+6. Record newly verified facts, decisions, material risks, and unresolved unknowns here when they affect future work. Read the latest §16 handoff before relying on a dated ownership or deployment claim.
 7. Add implementation detail and changelog entries to `PROJECT.md`; do not turn this brain into a chronological dump.
 8. Handoff with commit/branch, files changed, checks run, external systems touched, deployment status, live verification, blockers, and safest next action.
+
+### Maintaining context across computers
+
+The team's shared copy is the brain on GitHub `main`. Each clone receives changes through Git. A chat, an unpushed commit, a pull-request conversation or a local evidence directory can inform a task. Put the durable conclusion and a safe source reference in the repo so another person can resume it.
+
+1. **Start from a known revision.** Fetch `origin main`, inspect `git status --short --branch` and compare `HEAD` with `origin/main`. Check for an existing issue or PR covering the same work. Preserve unpublished changes in older checkouts and start new work from the fetched tip. Read the newest entry under `## Recent Changes` in `PROJECT.md`.
+2. **Update the smallest relevant section in the same PR.** Put changed system state, its date, evidence and open verification in §16. Record changed goal status in §14, update the task router in §15 if a path or responsibility moved, and append a numbered lesson to §17 only when it saves future investigation. Put implementation history in `PROJECT.md` under `## Recent Changes`. A routine task with no durable change to the brain needs only the changelog and check results.
+3. **State what the evidence establishes.** Identify the commit, PR, test or dated readback for each material claim. Distinguish proposed, merged, deployed and actually observed on the provider. Include the outstanding question, who can answer it and the next safe check. Keep tokens, access links, raw order data and private logs outside this public repository.
+4. **Reconcile simultaneous edits.** Fetch again before merge. Preserve both contributors' dated entries when resolving conflicts. If two branches chose the same new lesson number, renumber the unpublished entry and its references. Keep published lessons intact and append a correction when evidence changes.
+5. **Leave a handoff that works from a fresh clone.** Use repo-relative links, review the staged diff and identify any pending PR or private evidence by a non-sensitive reference. Follow the repository merge policy. At closeout, provide the PR or commit and say which checks, deployment or provider readbacks were actually observed.
 
 Use this compact handoff template:
 
@@ -466,7 +480,7 @@ Unknowns/blockers:
 Safest next action:
 ```
 
-## 13. Current Handoff
+## 13. August migration handoff (historical)
 
 > **Superseded for current state by Section 16 (2026-10-23).** The entries below are the August 2026 handoff record, retained as written.
 
@@ -556,10 +570,11 @@ This board is the coordinator-facing work queue. The user directs an agent to ex
 
 ## 15. Brain Index — Task Router (read this, not everything)
 
-Every agent starts with the Section 12 protocol (read `AGENTS.md`, this file's Sections 1–2 and 12, `PROJECT.md` changelog head, and `git log --oneline -20`). After that, read ONLY what your task needs:
+Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–2 and 12, the latest dated handoff in §16, the newest entries under `PROJECT.md` → Recent Changes, and `git log --oneline -20`). After that, read ONLY what your task needs:
 
 | Task area | Read | Code |
 | --- | --- | --- |
+| New teammate, access or fresh local setup | [Team onboarding](docs/TEAM_ONBOARDING.md), §12 | Root `AGENTS.md`, `.github/workflows/ci.yml` |
 | Full-replacement path / what is next overall | `docs/REPLACEMENT_ROADMAP.md` (phases, exit checks, order) | — |
 | Any provider write / activation step | `docs/ACTIVATION_RUNBOOK.md` (master operator sequence) | — |
 | Listing revise dispatch (both models) | `docs/LISTING_REVISE_DISPATCH.md` (incl. branded template section) | `src/listing-revise-admin/` |
@@ -582,9 +597,25 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, this file's S
 | Merge policy (who merges what) | L88, L91, L94, `docs/AUTOMERGE_POLICY.md` | `.github/workflows/auto-merge.yml` |
 | Best Offer thresholds on price drops | L107–L109 | `src/price-inventory-admin/manifest.ts` (`deriveBestOfferFloors`), `trading-dispatch-adapter.ts` |
 
-**Self-building duty (mandatory):** before finishing any merged work an agent MUST (1) update the Section 14 goal statuses (or append a dated update subsection) if goal state changed, (2) append numbered entries to the Section 17 Learnings Log for anything a future agent would otherwise rediscover the hard way, (3) add a `PROJECT.md` changelog entry, and (4) touch the per-agent entry files (`AGENTS.md`, `CLAUDE.md`, `GROK.md`, `.cursorrules`) only if a safety absolute changed. Learnings are append-only; never rewrite or delete an existing entry.
+**Self-building duty (mandatory):** include the applicable updates in the same PR as the work. An agent MUST (1) update the Section 14 goal statuses (or append a dated update subsection) if goal state changed, (2) append numbered entries to the Section 17 Learnings Log for anything a future agent would otherwise rediscover the hard way, (3) add a `PROJECT.md` changelog entry, and (4) touch the per-agent entry files (`AGENTS.md`, `CLAUDE.md`, `GROK.md`, `.cursorrules`) only if a safety absolute changed. Learnings are append-only; never rewrite or delete an existing entry.
 
-## 16. State of the System — 2026-10-23
+<a id="current-handoff"></a>
+
+## 16. State of the System
+
+### 2026-11-30 handoff
+
+| Question | Verified evidence and follow-up |
+| --- | --- |
+| Which revision was running? | At 16:13 UTC GitHub `main` and Railway `/health` both reported `f35f2723b9d688346eec577b2ab5631dea694c0b`, the merge of the catalog refresh fix. The process reported `ok`. For a later release, compare GitHub's merge SHA with the full `buildCommit`. [PR #263](https://github.com/chrisbachmaxwell/product-pipeline/pull/263) · [Public health endpoint](https://ebay-sync-app-production.up.railway.app/health) |
+| What was the operational condition? | At 16:08 UTC on `e916b9f`, cached monitoring reported a failed catalog read. At 16:13 UTC on `f35f272`, catalog read was `current` with zero catalog read failures. Overall monitoring was still `critical`, shadow parity was `unavailable`, and the migration store and audit chain reported `verified`. An authorized operator can inspect the embedded Issues page to identify the outstanding causes. Provider-side effects were not checked for this handoff. [Monitoring contract](docs/OPERATIONAL_MONITORING.md) |
+| Who owns commerce operations? | The deployed policy reported ProductPipeline as ceremony owner for order import, price, inventory, listing create/revise/end-relist and fulfillment. It reported mapping, feedback and reconciliation as unverified/read-only. The server can launch separately controlled operations and its own direct provider writes remain disabled. Health projects the configured policy. Provider account settings, live parity and Marketplace Connect installation status were not checked for this handoff. [Policy source](src/safety/writer-quarantine.ts) · [Server entry point](src/server/index.ts) |
+| What changed since the October snapshot? | The latest order work binds recovery to the active page, preserves the permanent post-cutover boundary and rate limits, and distinguishes an evidenced hourly wait from a stuck queue (L130–L132). Sell-out handling recognizes one live listing beside leftover Inventory data (L133). Publish All retries a stale first draft once after a fresh read (L134). The catalog fix separates one required offer lookup per inventory item from the continuation-page limit (L135). See the November entries under [Recent Changes](PROJECT.md#recent-changes). |
+| What can the next developer pick up? | Check the [open PRs](https://github.com/chrisbachmaxwell/product-pipeline/pulls) before taking an incident. For example, #247 (condition tags) and #251 (empty Shopify descriptions) were open on November 30. Recheck each PR against current source before duplicating a fix or treating an incident as resolved. Use fixtures for local verification. |
+
+The permanent order watermark recorded in the policy is `2026-09-08T21:50:00.000Z`. Only strictly later orders can even be considered by the bounded import ceremony. Never reset it, backfill historical orders or run an import to test someone's access.
+
+### Prior snapshot — 2026-10-23
 
 Verified on 2026-10-23: production `/health` (`https://ebay-sync-app-production.up.railway.app/health`) served `buildCommit` `5a6d977` (PR #217), the head of `main`. Everything else below is from the repository, GitHub and session history; no production database or log was read for this snapshot.
 
@@ -824,3 +855,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L134 (2026-11-24, incident #261 — a stale first-draft save dead-ended Publish All):** `DSCRX1RM2B-U794` skipped with `LISTING_DRAFT_STALE` and "open the item and save it once". `listingDraftService.save` re-reads the workspace and compares content digests (store `sourceDigest`, eBay `ebayDigest`) and the expected latest revision with the read the payload was built from. Any change between Publish All's `get` and its first-draft `save` (webhook refresh, concurrent operator save) refuses the save. The prepare loop retried only catalog-unavailable refusals (incident #213), so this transient race needed a manual save. Fix (`src/server/publish-all.ts`): on `LISTING_DRAFT_STALE`, re-read and prepare once more right away. If the retry is stale too, skip with "the next run retries it", not a manual-save instruction. Rule: every Publish-All draft save must tolerate one stale refusal by re-reading. The title and description fits already retry twice from a fresh `get`, and the prepare step now does too.
 
 - **L135 (2026-11-30, catalog refresh failed at 501 inventory items).** Railway served a healthy process while monitoring reported a failed catalog read and the logs repeatedly reported `LISTING_CATALOG_INVENTORY_CAPTURE_FAILED`. Production eBay returned 501 items in pages of 200, 200 and 101. Each distinct, enumerated SKU needs a first offer lookup even when it has no offers. Charging those reads to the same fixed 500-page limit as continuations guaranteed failure for this inventory size. The reader now allows the mandatory first read for each verified SKU and shares a separate limit of 500 continuation pages across workers. The 10,000-item and 10,000-offer ceilings still bound the census.
+
+- **L136 (2026-11-30, developer handoff).** A dirty checkout still based on the August pre-cutover code and a fresh clone of November `main` gave different answers about who imports orders. Fetch `origin/main` and identify both SHAs before transferring context. A matching Railway `buildCommit` proves which release is serving. Check the separate cached monitoring status before describing operations as healthy. See §12 and §16 for the reproducible checks and dated evidence.
