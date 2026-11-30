@@ -99,9 +99,11 @@ function tradingWorkspace(options = {}) {
                 condition: { id: '3000', name: 'Used', description: 'Excellent', descriptors: [] },
                 aspects: { Mount: ['Nikon F'], Brand: ['Nikon'] },
                 identifiers: { brand: 'Nikon', mpn: null, upc: [], ean: [], isbn: [], epid: null },
-                commerce: { price: { value: ebayPrice, currency: 'USD' }, totalQuantity: ebayQuantity,
-                    soldQuantity: 0, availableQuantity: ebayQuantity,
-                    availableQuantityBasis: 'reported', bestOfferEnabled: false },
+                commerce: { price: { value: ebayPrice, currency: 'USD' },
+                    totalQuantity: ebayQuantity + (options.soldQuantity ?? 0),
+                    soldQuantity: options.soldQuantity ?? 0, availableQuantity: ebayQuantity,
+                    availableQuantityBasis: options.soldQuantity === undefined ? 'reported' : 'total_minus_sold',
+                    bestOfferEnabled: false },
                 policies: { fulfillmentPolicyId: '6055555000', paymentPolicyId: '6066666000',
                     returnPolicyId: '6077777000', paymentMethods: [], shippingType: null,
                     domesticServices: [], internationalServices: [], returnsAccepted: true,
@@ -172,10 +174,12 @@ function createTradingWorld() {
         if (responseAck === 'Success' && flipOnSuccess) {
             const shopify = current.catalog.shopify;
             const commerce = current.ebayDetail.actual.commerce;
-            const priceDispatch = String(init?.body ?? '').includes('<StartPrice ');
+            const body = String(init?.body ?? '');
+            const priceDispatch = body.includes('<StartPrice ');
             current = tradingWorkspace({
                 shopifyAvailable: shopify.available,
-                ebayQuantity: priceDispatch ? commerce.availableQuantity : shopify.available,
+                ebayQuantity: priceDispatch ? commerce.availableQuantity : Number(/<Quantity>(\d+)<\/Quantity>/u.exec(body)?.[1]),
+                soldQuantity: commerce.availableQuantityBasis === 'total_minus_sold' ? commerce.soldQuantity : undefined,
                 shopifyPrice: shopify.price.amount,
                 ebayPrice: priceDispatch ? shopify.price.amount : commerce.price.value,
             });
@@ -259,8 +263,13 @@ function lastJson(lines) {
     return JSON.parse(lines[lines.length - 1]);
 }
 describe('trading-model price/inventory alignment dispatch', () => {
-    it('dispatches one quantity alignment through one bounded ReviseInventoryStatus POST', async () => {
+    it.each([
+        { before: 1, after: 3, sold: undefined },
+        { before: 15, after: 12, sold: 3 },
+        { before: 3, after: 0, sold: 2 },
+    ])('dispatches the available quantity $after with prior sales $sold and reconciles', async ({ before, after, sold }) => {
         const world = createTradingWorld();
+        world.setWorkspace(tradingWorkspace({ shopifyAvailable: after, ebayQuantity: before, soldQuantity: sold }));
         await world.run(establishArguments('inventory', world.migrationDatabasePath));
         expect(lastJson(world.stdout)).toMatchObject({
             status: 'established', responsibility: 'inventory', version: 3,
@@ -272,7 +281,7 @@ describe('trading-model price/inventory alignment dispatch', () => {
             status: 'preview',
             field: 'quantity',
             responsibility: 'inventory',
-            drift: { before: '1', after: '3' },
+            drift: { before: String(before), after: String(after) },
             externalWritesPerformed: 0,
         });
         expect(world.exitCodes.at(-1)).toBe(2);
@@ -303,7 +312,7 @@ describe('trading-model price/inventory alignment dispatch', () => {
         expect(request.headers['X-EBAY-API-COMPATIBILITY-LEVEL']).toBe('1349');
         expect(request.headers['X-EBAY-API-SITEID']).toBe('0');
         expect(request.headers['X-EBAY-API-IAF-TOKEN']).toBe('test-iaf-token');
-        expect(request.body).toContain(`<InventoryStatus><ItemID>${LISTING_ID}</ItemID><Quantity>3</Quantity></InventoryStatus>`);
+        expect(request.body).toContain(`<InventoryStatus><ItemID>${LISTING_ID}</ItemID><Quantity>${after}</Quantity></InventoryStatus>`);
         expect((request.body.match(/<InventoryStatus>/g) ?? []).length).toBe(1);
         expect(request.body).not.toMatch(NO_START_PRICE);
         const store = openMigrationStoreReadOnly({

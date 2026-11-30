@@ -48,6 +48,10 @@ writers live at once, and dispatch is denied unless the current owner is
   `ReviseInventoryStatus` carrying exactly ONE `InventoryStatus` element for
   Trading-model targets — each dispatched only from inside a reserved
   migration-store job under a live 10-minute single-use approval.
+- Trading quantity revisions send the Shopify available count from the approved
+  manifest. On readback, a Trading listing can report total quantity and units
+  sold separately. Subtract units sold to compare its availability with Shopify.
+  [eBay Trading API reference](https://developer.ebay.com/devzone/xml/docs/reference/ebay/ReviseInventoryStatus.html)
 - **Best Offer floors (L105).** eBay refuses a Buy It Now price at or below a
   listing's Best Offer auto-accept or minimum (auto-decline) price (error
   23004), and `ReviseInventoryStatus` cannot change either. When a

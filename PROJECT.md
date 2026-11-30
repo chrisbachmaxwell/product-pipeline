@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-11-30: Send Shopify available stock in Trading quantity revisions
+
+For `LEICAHIST-DLX`, Shopify had 12 available and eBay showed 18 total with 3 sold, leaving 15 available. The Trading writer was adding past sales to the approved quantity. It now sends the manifest’s available stock directly in `ReviseInventoryStatus`. Regression tests take the quantity from the outgoing XML, preserve sales on the subsequent simulated eBay read, and require the original job to reconcile.
+
 ### 2026-11-30: Shared project brain and teammate onboarding
 
 Reconciled the current handoff against GitHub and the public Railway health response, labeled earlier migration snapshots and recorded the outstanding operational health checks. Brain §12 describes how contributors maintain dated evidence, resolve simultaneous edits and hand off through Git. Added the [teammate setup and access guide](docs/TEAM_ONBOARDING.md) and linked it from the README and brain task router.

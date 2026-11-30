@@ -61,6 +61,7 @@ afterEach(() => {
 function tradingWorkspace(options: {
   shopifyAvailable?: number;
   ebayQuantity?: number;
+  soldQuantity?: number;
   shopifyPrice?: string;
   ebayPrice?: string;
   autoAccept?: string | null;
@@ -125,9 +126,10 @@ function tradingWorkspace(options: {
         condition: { id: '3000', name: 'Used', description: 'Excellent', descriptors: [] },
         aspects: { Mount: ['Nikon F'], Brand: ['Nikon'] },
         identifiers: { brand: 'Nikon', mpn: null, upc: [], ean: [], isbn: [], epid: null },
-        commerce: { price: { value: ebayPrice, currency: 'USD' }, totalQuantity: ebayQuantity,
-          soldQuantity: 0, availableQuantity: ebayQuantity,
-          availableQuantityBasis: 'reported',
+        commerce: { price: { value: ebayPrice, currency: 'USD' },
+          totalQuantity: ebayQuantity + (options.soldQuantity ?? 0),
+          soldQuantity: options.soldQuantity ?? 0, availableQuantity: ebayQuantity,
+          availableQuantityBasis: options.soldQuantity === undefined ? 'reported' : 'total_minus_sold',
           bestOfferEnabled: options.autoAccept != null || options.minimum != null,
           bestOfferAutoAcceptPrice: options.autoAccept == null ? null
             : { value: options.autoAccept, currency: 'USD' },
@@ -263,7 +265,8 @@ function createTradingWorld(): TradingWorld {
       const priceDispatch = body.includes('<StartPrice ');
       current = tradingWorkspace({
         shopifyAvailable: shopify.available,
-        ebayQuantity: priceDispatch ? commerce.availableQuantity! : shopify.available,
+        ebayQuantity: priceDispatch ? commerce.availableQuantity! : Number(/<Quantity>(\d+)<\/Quantity>/u.exec(body)?.[1]),
+        soldQuantity: commerce.availableQuantityBasis === 'total_minus_sold' ? commerce.soldQuantity! : undefined,
         shopifyPrice: shopify.price.amount,
         ebayPrice: priceDispatch ? shopify.price.amount : commerce.price!.value,
         autoAccept: autoAcceptAfter,
@@ -360,8 +363,13 @@ function lastJson(lines: string[]): Record<string, unknown> {
 }
 
 describe('trading-model price/inventory alignment dispatch', () => {
-  it('dispatches one quantity alignment through one bounded ReviseInventoryStatus POST', async () => {
+  it.each([
+    { before: 1, after: 3, sold: undefined },
+    { before: 15, after: 12, sold: 3 },
+    { before: 3, after: 0, sold: 2 },
+  ])('dispatches the available quantity $after with prior sales $sold and reconciles', async ({ before, after, sold }) => {
     const world = createTradingWorld();
+    world.setWorkspace(tradingWorkspace({ shopifyAvailable: after, ebayQuantity: before, soldQuantity: sold }));
 
     await world.run(establishArguments('inventory', world.migrationDatabasePath));
     expect(lastJson(world.stdout)).toMatchObject({
@@ -375,7 +383,7 @@ describe('trading-model price/inventory alignment dispatch', () => {
       status: 'preview',
       field: 'quantity',
       responsibility: 'inventory',
-      drift: { before: '1', after: '3' },
+      drift: { before: String(before), after: String(after) },
       externalWritesPerformed: 0,
     });
     expect(world.exitCodes.at(-1)).toBe(2);
@@ -409,7 +417,7 @@ describe('trading-model price/inventory alignment dispatch', () => {
     expect(request.headers['X-EBAY-API-SITEID']).toBe('0');
     expect(request.headers['X-EBAY-API-IAF-TOKEN']).toBe('test-iaf-token');
     expect(request.body).toContain(
-      `<InventoryStatus><ItemID>${LISTING_ID}</ItemID><Quantity>3</Quantity></InventoryStatus>`,
+      `<InventoryStatus><ItemID>${LISTING_ID}</ItemID><Quantity>${after}</Quantity></InventoryStatus>`,
     );
     expect((request.body.match(/<InventoryStatus>/g) ?? []).length).toBe(1);
     expect(request.body).not.toMatch(NO_START_PRICE);
