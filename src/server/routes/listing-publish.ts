@@ -162,7 +162,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
     catalogId: string; sku: string; revisionDigest: string;
     jobId: string; attemptId: string; intentKey: string; evidenceDigest: string;
     offerId?: string;
-  }>): Promise<'removed' | 'skipped' | 'failed'> {
+  }>, reportFailure?: (stage: string, output: Record<string, unknown> | null) => void): Promise<'removed' | 'skipped' | 'failed'> {
     if (!reconcileArgv || !recoverArgv || !recoverReconcileArgv) return 'skipped';
     const values: Record<string, string> = {
       catalogId: input.catalogId,
@@ -189,18 +189,23 @@ export function createListingPublishRouter(dependencies: Readonly<{
           recoveryJobId: priorRecovery.recoveryJobId,
           recoveryAttemptId: priorRecovery.recoveryAttemptId,
         }));
-        return closed.json?.status === 'recovered-and-reconciled' ? 'removed' : 'failed';
+        if (closed.json?.status === 'recovered-and-reconciled') return 'removed';
+        reportFailure?.('Verifying an earlier cleanup', closed.json);
+        return 'failed';
       }
       if (reconciled.json?.unresolvedCode !== 'CREATE_OFFER_UNPUBLISHED') {
         // Anything else (already resolved, listing actually live, …) is not
         // the residue shape this cleanup handles.
+        reportFailure?.('Verifying the failed publish', reconciled.json);
         return 'skipped';
       }
       const recovered = await runStep(substituteArgv(recoverArgv, { ...values, offerId }));
+      if (recovered.json?.status === 'recovered-and-reconciled') return 'removed';
       const recoveryJobId = recovered.json?.recoveryJobId;
       const recoveryAttemptId = recovered.json?.recoveryAttemptId;
       if (typeof recoveryJobId !== 'string' || !SAFE_ID.test(recoveryJobId)
         || typeof recoveryAttemptId !== 'string' || !SAFE_ID.test(recoveryAttemptId)) {
+        reportFailure?.('Checking eligibility for eBay cleanup', recovered.json);
         return 'failed';
       }
       // eBay can acknowledge the DELETE before its catalog capture stops
@@ -210,7 +215,9 @@ export function createListingPublishRouter(dependencies: Readonly<{
       const closed = await runStep(substituteArgv(recoverReconcileArgv, {
         ...values, offerId, recoveryJobId, recoveryAttemptId,
       }));
-      return closed.json?.status === 'recovered-and-reconciled' ? 'removed' : 'failed';
+      if (closed.json?.status === 'recovered-and-reconciled') return 'removed';
+      reportFailure?.('Verifying the eBay cleanup', closed.json);
+      return 'failed';
     } catch {
       return 'failed';
     }
@@ -387,16 +394,21 @@ export function createListingPublishRouter(dependencies: Readonly<{
           return;
         }
         info(`[Listing Publish] operator ${principal.actorId} recovering ${sku} (${source.jobId})`);
-        const status = await runResidueRecovery({ catalogId, sku, revisionDigest, ...source });
+        let failure: string | undefined;
+        const status = await runResidueRecovery({ catalogId, sku, revisionDigest, ...source }, (stage, output) => {
+          const code = [output?.code, output?.unresolvedCode].find((value): value is string =>
+            typeof value === 'string' && /^(?:CREATE|RECOVER)_[A-Z0-9_]{1,70}$/u.test(value));
+          if (code) failure = `${stage} could not complete. Reference code ${code}.`;
+        });
         info(`[Listing Publish] ${sku}: operator recovery ${status}`);
         if (status === 'removed') void refreshCatalog().catch(() => undefined);
         res.status(status === 'removed' ? 200 : 502).json({
           schemaVersion: 1,
           status,
           ...(status === 'removed' ? {} : {
-            error: status === 'skipped'
+            error: failure ?? (status === 'skipped'
               ? 'The leftover data is not in the expected state — it may already be cleared, or the listing is actually live. Refresh and check again.'
-              : 'Recovery could not complete this time (often a temporary provider limit). Wait a minute and try again.',
+              : 'Recovery could not complete. Refresh the listing before retrying.'),
             code: 'RECOVERY_UNRESOLVED',
           }),
         });
