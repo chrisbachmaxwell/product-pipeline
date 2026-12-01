@@ -309,6 +309,15 @@ function assertUnmanagedIdentity(identity: ListingIdentity): void {
 export function deriveListingCreateManifest(
   revision: ListingRevision,
 ): DerivedListingCreateManifest {
+  return deriveCreateManifest(revision, false);
+}
+
+/** Reproduce the digest of a create approved before price-based selection. */
+export function deriveLegacyListingCreateManifest(revision: ListingRevision): DerivedListingCreateManifest {
+  return deriveCreateManifest(revision, true);
+}
+
+function deriveCreateManifest(revision: ListingRevision, legacy: boolean): DerivedListingCreateManifest {
   assertUnmanagedIdentity(revision.identity);
 
   const title = requireProposed(revision, 'title');
@@ -316,7 +325,6 @@ export function deriveListingCreateManifest(
   const conditionId = requireProposed(revision, 'condition');
   const conditionEnum = CREATE_CONDITION_ENUM_BY_ID[conditionId]
     ?? deny('CREATE_CONDITION_UNSUPPORTED');
-  const fulfillmentPolicyId = requireProposed(revision, 'fulfillment_policy');
   const paymentPolicyId = requireProposed(revision, 'payment_policy');
   const returnPolicyId = requireProposed(revision, 'return_policy');
   const merchantLocationKey = requireProposed(revision, 'merchant_location');
@@ -329,6 +337,8 @@ export function deriveListingCreateManifest(
   const priceSource = revisionField(revision, 'price')?.sourceValue ?? null;
   if (priceSource === null) deny('CREATE_REQUIRED_FIELD_MISSING', 'price');
   const price = parseMoney(priceSource as string);
+  const fulfillmentPolicyId = legacy ? requireProposed(revision, 'fulfillment_policy')
+    : fulfillmentPolicyForPrice(price);
   const quantitySource = revisionField(revision, 'quantity')?.sourceValue ?? null;
   if (quantitySource === null) deny('CREATE_REQUIRED_FIELD_MISSING', 'quantity');
   const quantity = parseQuantity(quantitySource as string);
@@ -364,6 +374,14 @@ export function deriveListingCreateManifest(
     }),
   });
   return Object.freeze({ manifest, manifestDigest: sha256Digest(manifest) });
+}
+
+function fulfillmentPolicyForPrice(price: ListingCreateManifest['proposed']['price']): string {
+  if (price.currency !== 'USD') deny('CREATE_REQUIRED_FIELD_MISSING', 'price');
+  const [whole, fraction = ''] = price.amount.split('.');
+  const dollars = BigInt(whole!);
+  const overLimit = dollars > 100n || (dollars === 100n && /[1-9]/.test(fraction));
+  return overLimit ? '300881104011' : '297085894011';
 }
 
 /**

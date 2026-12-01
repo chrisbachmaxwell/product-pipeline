@@ -888,7 +888,12 @@ const ListingDraftEditor: React.FC<Props> = ({
         <BlockStack gap="400">
           <Text as="h3" variant="headingMd">Delivery</Text>
           <InlineGrid columns={{ xs: 1, md: 2 }} gap="400">
-            {idField(
+            {editBase.identity.managementModel === 'unmanaged' ? (
+              <BlockStack gap="100">
+                <Text as="span" fontWeight="semibold">Fulfillment policy</Text>
+                <Text as="p">Set at publish from the Shopify price. $100 or less uses 297085894011. Over $100 uses 300881104011.</Text>
+              </BlockStack>
+            ) : idField(
               'fulfillmentPolicyId',
               'Fulfillment policy',
               editBase.sections.delivery.fulfillmentPolicyId,

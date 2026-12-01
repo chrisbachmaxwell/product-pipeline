@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMigrationStore,
   deriveScopeKey,
@@ -34,6 +34,7 @@ import {
   ListingLifecycleManifestError,
   MAX_INVENTORY_PRODUCT_DESCRIPTION_LENGTH,
 } from '../manifest.js';
+import * as createManifest from '../manifest.js';
 import { renderListingDescription } from '../../server/listing-description-template.js';
 import {
   buildListingLifecycleAdminProgram,
@@ -64,7 +65,7 @@ afterEach(() => {
 });
 
 /** A fresh not-listed (unmanaged) workspace row: Shopify only, zero eBay artifacts. */
-function notListedWorkspace(): ListingWorkspaceDto {
+function notListedWorkspace(amount = '149.95'): ListingWorkspaceDto {
   return {
     schemaVersion: 1,
     evidence: {
@@ -79,7 +80,7 @@ function notListedWorkspace(): ListingWorkspaceDto {
         productId: PRODUCT_GID, variantId: VARIANT_GID, sku: SKU,
         title: 'Canon EF 24-70mm f/2.8L', variantTitle: 'Default',
         productStatus: 'ACTIVE', primaryImageUrl: null, imageCount: 1, available: 2,
-        price: { amount: '149.95', currency: 'USD' },
+        price: { amount, currency: 'USD' },
       },
       ebay: {
         sku: SKU, state: 'not_listed', listingId: null, offerId: null, url: null,
@@ -273,7 +274,7 @@ type World = {
   run: (argv: string[]) => Promise<void>;
 };
 
-async function createWorld(draftOverrides: Partial<DraftValues> = {}): Promise<World> {
+async function createWorld(draftOverrides: Partial<DraftValues> = {}, amount?: string): Promise<World> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'listing-lifecycle-create-'));
   fs.chmodSync(root, 0o700);
   roots.push(root);
@@ -285,7 +286,7 @@ async function createWorld(draftOverrides: Partial<DraftValues> = {}): Promise<W
     createdAtUtc: '2026-08-19T18:00:00.000Z',
   }).close();
 
-  let current = notListedWorkspace();
+  let current = notListedWorkspace(amount);
   const service = createListingDraftService({
     readWorkspace: async () => current,
     databasePath: () => draftDatabasePath,
@@ -493,7 +494,7 @@ describe('listing-lifecycle operator CLI — create', () => {
       availableQuantity: 2,
       categoryId: '3323',
       listingPolicies: {
-        fulfillmentPolicyId: '111', paymentPolicyId: '222', returnPolicyId: '333',
+        fulfillmentPolicyId: '300881104011', paymentPolicyId: '222', returnPolicyId: '333',
       },
       pricingSummary: { price: { value: '149.95', currency: 'USD' } },
       merchantLocationKey: 'warehouse-1',
@@ -575,6 +576,56 @@ describe('listing-lifecycle operator CLI — create', () => {
     expect(itemDescription).toBe('Clean plain text description');
     expect(offerDescription).toContain('<!-- template:ucg-branded-v2 -->');
     expect(offerDescription).not.toBe(itemDescription);
+  });
+
+  it.each([
+    ['99.99', '297085894011'], ['100.00', '297085894011'], ['100.01', '300881104011'],
+  ])('preflights and dispatches Shopify price %s with fulfillment policy %s', async (price, fulfillmentPolicyId) => {
+    const world = await createWorld({ fulfillmentPolicyId: price === '100.00' ? null : '111' }, price);
+    await world.run(establishArguments(world));
+    await world.run(['preflight-create', ...targetArguments(world.revision.revisionDigest)]);
+    const preview = lastJson(world.stdout);
+    expect(preview).toMatchObject({ status: 'preview', proposed: { fulfillmentPolicyId, price: { amount: price } } });
+    await world.run(['dispatch-create', ...targetArguments(world.revision.revisionDigest),
+      '--manifest-digest', preview.manifestDigest as string, '--migration-store', world.migrationDatabasePath,
+    ]);
+    expect(world.offerPayloads).toMatchObject([{
+      listingPolicies: { fulfillmentPolicyId }, pricingSummary: { price: { value: price } },
+    }]);
+  });
+
+  it('reconciles a job approved with the legacy fulfillment policy against its original digest', async () => {
+    const world = await createWorld();
+    await world.run(establishArguments(world));
+    const legacy = vi.spyOn(createManifest, 'deriveListingCreateManifest')
+      .mockImplementation(createManifest.deriveLegacyListingCreateManifest);
+    let dispatched: Record<string, unknown>;
+    try {
+      await world.run(['preflight-create', ...targetArguments(world.revision.revisionDigest)]);
+      const preview = lastJson(world.stdout);
+      expect(preview).toMatchObject({ proposed: { fulfillmentPolicyId: '111' } });
+      world.failPublish();
+      await world.run(['dispatch-create', ...targetArguments(world.revision.revisionDigest),
+        '--manifest-digest', preview.manifestDigest as string, '--migration-store', world.migrationDatabasePath,
+      ]);
+      dispatched = lastJson(world.stdout);
+      expect(dispatched.status).toBe('dispatched-unresolved');
+    } finally {
+      legacy.mockRestore();
+    }
+    world.setWorkspace(notListedWorkspace());
+    await world.run(['preflight-create', ...targetArguments(world.revision.revisionDigest)]);
+    await world.run(['dispatch-create', ...targetArguments(world.revision.revisionDigest),
+      '--manifest-digest', lastJson(world.stdout).manifestDigest as string,
+      '--migration-store', world.migrationDatabasePath,
+    ]);
+    expect(lastJson(world.stderr)).toMatchObject({ code: 'CREATE_INTENT_ALREADY_RECORDED' });
+    world.setWorkspace(listedWorkspace());
+    await world.run(['reconcile', '--action', 'create',
+      ...targetArguments(world.revision.revisionDigest), '--migration-store', world.migrationDatabasePath,
+      '--job-id', dispatched.jobId as string, '--attempt-id', dispatched.attemptId as string,
+    ]);
+    expect(lastJson(world.stdout)).toMatchObject({ status: 'reconciled', externalWritesPerformed: 0 });
   });
 
   it('re-derives the templated intent and exact HTML during recovery reconciliation', async () => {
@@ -797,13 +848,13 @@ describe('listing-lifecycle operator CLI — create', () => {
   });
 
   it('denies a create manifest missing a required policy id, naming the field', async () => {
-    const world = await createWorld({ fulfillmentPolicyId: null });
+    const world = await createWorld({ paymentPolicyId: null });
     await world.run(['preflight-create', ...targetArguments(world.revision.revisionDigest)]);
     expect(lastJson(world.stderr)).toMatchObject({
       command: 'preflight-create',
       status: 'denied',
       code: 'CREATE_REQUIRED_FIELD_MISSING',
-      field: 'fulfillment_policy',
+      field: 'payment_policy',
     });
     expect(world.exitCodes.at(-1)).toBe(1);
   });
