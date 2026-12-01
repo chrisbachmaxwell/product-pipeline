@@ -158,6 +158,8 @@ export type LiveListingCatalogRow = Readonly<{
     inventoryItemCount: number;
     offerCount: number;
     unpublishedArtifactCount: number;
+    /** Statuses observed on the exact-SKU Inventory offers, for operator review. */
+    artifactOfferStates?: readonly string[];
   }>;
   lifecycleStatus: LiveListingStatus;
   /**
@@ -589,6 +591,10 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
         inventoryItemCount: inventoryItems.length,
         offerCount: offers.length,
         unpublishedArtifactCount,
+        ...(reasons.has('ebay_unpublished_artifact') ? {
+          artifactOfferStates: Object.freeze([...new Set(offers.map((offer) =>
+            [offer.status ?? 'UNKNOWN', offer.listingStatus].filter(Boolean).join(' / ')))].sort()),
+        } : {}),
       }),
       lifecycleStatus,
       readyToList,

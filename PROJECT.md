@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Show eBay inventory and offer evidence in listing review
+
+The signed-in Listings queue showed 456 review rows after the bulk inventory verification release. Of those, 405 displayed leftover eBay data and zero Shopify stock, 10 displayed leftover data at other stock levels, and 41 were inactive Shopify products. Listing review now reports the exact-SKU inventory and offer counts and the offer states from the existing catalog read. This makes it possible to identify retained offers and item-only records before deciding which cleanup is appropriate.
+
 ### 2026-12-01: Verify more sold-out eBay inventory entries and reconcile interrupted publishes
 
 The catalog can now check up to 500 eligible sold-out SKUs per scan using eBay’s read-only bulk inventory lookup. Each SKU needs a matching not-found result before the app drops its stale bulk entry. Offer-backed, present, and inconclusive rows stay visible. Both publish entry points now reconcile an interrupted create even if eBay returned no offer ID, using the same ledger-bound recovery and zero-offer checks. The single-item route also recognizes the current CLI success status, preventing a verified publish from showing a cleanup error.

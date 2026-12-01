@@ -46,6 +46,7 @@ export interface AuthoritativeListingItem {
     inventoryItemCount: number;
     offerCount: number;
     unpublishedArtifactCount: number;
+    artifactOfferStates?: readonly string[];
   };
   lifecycleStatus: AuthoritativeListingStatus;
   /** Tagged 'ready' in Shopify, in stock, and not yet on eBay. */
