@@ -149,6 +149,15 @@ describe('live listing catalog truth reducer', () => {
     expect(snapshot({ variants, offers: [draft, { ...draft, offerId: '267000000012' }] }).rows[0]?.ebay.offerId).toBeNull();
   });
 
+  it('recognizes a published but out-of-stock offer without clearing a conflicting active status', () => {
+    const variants = [variant({ available: 0 })];
+    const items = [item()];
+    expect(snapshot({ variants, items, offers: [offer({ listingStatus: 'OUT_OF_STOCK' })] }).rows[0])
+      .toMatchObject({ lifecycleStatus: 'sold_out', readyToList: false });
+    expect(snapshot({ variants, items, offers: [offer({ listingStatus: 'ACTIVE' })] }).rows[0])
+      .toMatchObject({ lifecycleStatus: 'attention', readyToList: false });
+  });
+
   it.each(['ENDED', 'OUT_OF_STOCK'])('recognizes a sold-out SKU with a retained %s offer without clearing its inventory data', (listingStatus) => {
     const offers = [offer({ status: 'UNPUBLISHED', listingStatus })];
     const items = [item()];

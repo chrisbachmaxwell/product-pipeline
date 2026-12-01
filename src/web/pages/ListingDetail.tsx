@@ -519,7 +519,7 @@ const ListingDetail: React.FC = () => {
         )}
         {catalog.lifecycleStatus === 'sold_out' && (
           <Banner tone="info" title="eBay retained the offer after sell-out">
-            <Text as="p">Shopify has no stock and the eBay listing is inactive. The offer is available for relisting when stock returns.</Text>
+            <Text as="p">Shopify has no stock and the eBay listing is unavailable to buyers. ProductPipeline keeps the offer for when stock returns.</Text>
           </Banner>
         )}
 

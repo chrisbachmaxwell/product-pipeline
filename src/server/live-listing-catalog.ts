@@ -484,7 +484,7 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
       ambiguousActiveMatchCount += 1;
     }
 
-    // eBay keeps the unpublished offer for a previous listing after sell-out.
+    // eBay keeps the offer for a previous listing after sell-out.
     // Require the historical listing identity and explicit provider status;
     // a new, unpublished offer from a failed create can lack both.
     const storedOffer = offers.length === 1 ? offers[0] : undefined;
@@ -492,9 +492,12 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
       && storedOffer?.status === 'UNPUBLISHED' && storedOffer.listingId === null
       && storedOffer.listingStatus === null && /^[0-9]{1,19}$/u.test(storedOffer.offerId)
       ? storedOffer.offerId : null;
+    const providerShowsSoldOut = storedOffer?.listingStatus === 'OUT_OF_STOCK'
+      && (storedOffer.status === 'PUBLISHED' || storedOffer.status === 'UNPUBLISHED');
+    const providerShowsEnded = storedOffer?.status === 'UNPUBLISHED' && storedOffer.listingStatus === 'ENDED';
     const retainedSoldOutOffer = soldOut && reasons.size === 0 && activeMatches.length === 0
-      && inventoryItems.length === 1 && storedOffer?.status === 'UNPUBLISHED'
-      && (storedOffer.listingStatus === 'ENDED' || storedOffer.listingStatus === 'OUT_OF_STOCK')
+      && inventoryItems.length === 1 && storedOffer !== undefined
+      && (providerShowsSoldOut || providerShowsEnded)
       && storedOffer.listingId !== null && /^[0-9]{1,19}$/u.test(storedOffer.listingId)
       && !activeListingIds.has(storedOffer.listingId);
 

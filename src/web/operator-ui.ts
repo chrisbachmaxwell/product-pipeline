@@ -257,7 +257,8 @@ export const isLiveCatalogResponse = (
         listing.ebay.inventoryItemCount === 1 && listing.ebay.offerCount === 1 &&
         listing.ebay.unpublishedArtifactCount === 2 &&
         (listing.ebay.artifactOfferStates?.[0] === 'UNPUBLISHED / ENDED' ||
-          listing.ebay.artifactOfferStates?.[0] === 'UNPUBLISHED / OUT_OF_STOCK') &&
+          listing.ebay.artifactOfferStates?.[0] === 'UNPUBLISHED / OUT_OF_STOCK' ||
+          listing.ebay.artifactOfferStates?.[0] === 'PUBLISHED / OUT_OF_STOCK') &&
         listing.readyToList !== true && listing.audit.unresolvedCount === 0 &&
         listing.audit.attentionReasons.length === 0;
     }

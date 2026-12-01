@@ -348,7 +348,7 @@ Test files: `src/services/__tests__/`
 
 ### 2026-12-01: Bind failed-publish recovery to the observed unpublished offer
 
-The catalog now surfaces the exact offer ID when it observes one unambiguous unpublished draft with no prior listing. Recovery can verify that ID against the failed publish and checks the exact eBay offer for a prior listing before deleting it. When the recovery ceremony reports both jobs closed, the app uses that result immediately.
+The catalog now surfaces the exact offer ID when it observes one unambiguous unpublished draft with no prior listing. Recovery can verify that ID against the failed publish and checks the exact eBay offer for a prior listing before deleting it. When the recovery ceremony reports both jobs closed, the app uses that result immediately. A published offer also qualifies as retained when eBay explicitly reports it out of stock, Shopify has no stock, and neither the SKU nor its listing ID is present in eBay’s active listings.
 
 ### 2026-12-01: Keep retained sold-out eBay offers out of listing review
 
