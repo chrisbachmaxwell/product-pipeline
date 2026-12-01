@@ -129,6 +129,18 @@ describe('live listing catalog truth reducer', () => {
       .toMatchObject({ lifecycleStatus: expected });
   });
 
+  it('reports Inventory offer states on rows flagged for leftover eBay data', () => {
+    const { rows: [row] } = snapshot({ items: [item()], offers: [
+      offer({ listingStatus: 'ENDED' }),
+      offer({ offerId: 'OFFER-2', status: 'UNPUBLISHED', listingId: null, listingStatus: null }),
+    ] });
+    expect(row?.ebay).toMatchObject({
+      inventoryItemCount: 1,
+      offerCount: 2,
+      artifactOfferStates: ['PUBLISHED / ENDED', 'UNPUBLISHED'],
+    });
+  });
+
   it('marks missing, duplicate, nonactive, same-source, and cross-source near-collision SKUs attention', () => {
     const missing = snapshot({ variants: [variant({ sku: '   ' })] }).rows[0]!;
     expect(missing.audit.attentionReasons).toContain('shopify_sku_missing');

@@ -294,6 +294,14 @@ export const isLiveCatalogResponse = (
 export const listingAttentionText = (listing: AuthoritativeListingItem): string | null => {
   if (listing.lifecycleStatus === 'unknown') return 'Current state unavailable';
   if (listing.lifecycleStatus !== 'attention') return null;
+  if (listing.audit.attentionReasons[0] === 'ebay_unpublished_artifact'
+    && Array.isArray(listing.ebay.artifactOfferStates)) {
+    const { inventoryItemCount, offerCount, artifactOfferStates } = listing.ebay;
+    const items = `${inventoryItemCount} inventory ${inventoryItemCount === 1 ? 'item' : 'items'}`;
+    const offers = `${offerCount} ${offerCount === 1 ? 'offer' : 'offers'}`;
+    const states = artifactOfferStates.length > 0 ? ` (${artifactOfferStates.join(', ')})` : '';
+    return `eBay data to review · ${items}, ${offers}${states}`;
+  }
   const labels: Record<AuthoritativeListingItem['audit']['attentionReasons'][number], string> = {
     shopify_product_not_active: 'Product is not active',
     shopify_sku_missing: 'SKU is missing',
