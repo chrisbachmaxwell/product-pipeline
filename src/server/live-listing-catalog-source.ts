@@ -33,12 +33,15 @@ const INVENTORY_OFFER_READ_CONCURRENCY = 4;
 const MAX_OFFER_CONTINUATION_PAGES = 500;
 /**
  * A deleted Inventory item can remain in eBay's bulk collection after its
- * exact resource is already gone (Brain L121). Only positive-stock Shopify
- * rows with no listing or offer can be candidates, and a hard cap/pool keeps
- * the extra read-only probes bounded.
+ * exact resource is already gone (Brain L121). Keep exact checks for
+ * in-stock candidates. Check sold-out candidates in batches so the single
+ * item budget cannot repeatedly strand the same rows.
  */
 const EXACT_INVENTORY_GHOST_PROBE_LIMIT = 20;
 const EXACT_INVENTORY_GHOST_PROBE_CONCURRENCY = 4;
+const SOLD_OUT_INVENTORY_BATCH_SIZE = 25;
+const SOLD_OUT_INVENTORY_BATCH_LIMIT = 20;
+const SOLD_OUT_INVENTORY_PROBE_TIMEOUT_MS = 5_000;
 // 5 minutes: UI reads reuse the snapshot; freshness when something actually
 // CHANGES comes from the event layer (Shopify webhooks + eBay push call
 // refreshIfStale), so a longer TTL is only visible when nothing changed.
@@ -164,9 +167,10 @@ async function boundedFetchText(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<{ status: number; ok: boolean; text: string }> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal });
     const declaredLength = Number(response.headers.get('content-length') ?? '0');
@@ -784,6 +788,40 @@ async function exactInventoryItemExists(accessToken: string, sku: string): Promi
   return true;
 }
 
+async function readAbsentInventoryItems(
+  accessToken: string,
+  skus: readonly string[],
+): Promise<readonly string[]> {
+  const expected = new Set(skus);
+  if (skus.length === 0 || skus.length > SOLD_OUT_INVENTORY_BATCH_SIZE || expected.size !== skus.length) deny();
+  // eBay's bulkGetInventoryItem is a read, despite using a POST body. Optional
+  // probes get one short attempt so a slow batch cannot delay the main census.
+  const response = await boundedFetchText(fetch, 'https://api.ebay.com/sell/inventory/v1/bulk_get_inventory_item', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'Accept-Language': 'en-US',
+    },
+    body: JSON.stringify({ requests: skus.map((sku) => ({ sku })) }),
+  }, SOLD_OUT_INVENTORY_PROBE_TIMEOUT_MS);
+  if (response.status !== 200 && response.status !== 207) deny();
+  const results: unknown = parseJsonRecord(response.text).responses;
+  if (!Array.isArray(results) || results.length !== expected.size) deny();
+  const absent: string[] = [];
+  for (const result of results) {
+    const row = asRecord(result);
+    const sku = safeText(row.sku, 128);
+    if (!expected.delete(sku)) deny();
+    if (row.statusCode !== 404 || row.inventoryItem != null) continue;
+    if (!Array.isArray(row.errors) || row.errors.length !== 1) continue;
+    const error = asRecord(row.errors[0]);
+    if (error.errorId === 25702 && error.domain === 'API_INVENTORY') absent.push(sku);
+  }
+  return absent;
+}
+
 async function filterExactAbsentInventoryGhosts(
   input: Readonly<{
     shopifyVariants: readonly CapturedShopifyVariant[];
@@ -792,6 +830,7 @@ async function filterExactAbsentInventoryGhosts(
     ebayOffers: readonly CapturedEbayOffer[];
   }>,
   exactItemExists: (sku: string) => Promise<boolean>,
+  readAbsentItems: (skus: readonly string[]) => Promise<readonly string[]>,
 ): Promise<CapturedEbayInventoryItem[]> {
   const activeListingSkus = new Set(input.ebayActiveListings.map((entry) => entry.sku));
   const offerSkus = new Set(input.ebayOffers.map((entry) => entry.sku));
@@ -815,20 +854,23 @@ async function filterExactAbsentInventoryGhosts(
       inStock.push(item);
     }
   }
-  // Preserve the read budget for blocked publish candidates before checking
-  // sold-out rows, including products archived after a sale.
-  const candidates = [...inStock, ...soldOut].slice(0, EXACT_INVENTORY_GHOST_PROBE_LIMIT);
-  if (candidates.length === 0) return [...input.inventoryItems];
+  const reads = inStock.slice(0, EXACT_INVENTORY_GHOST_PROBE_LIMIT).map(({ sku }) =>
+    async () => await exactItemExists(sku) ? [] : [sku]);
+  const soldOutLimit = Math.min(soldOut.length, SOLD_OUT_INVENTORY_BATCH_LIMIT * SOLD_OUT_INVENTORY_BATCH_SIZE);
+  for (let start = 0; start < soldOutLimit; start += SOLD_OUT_INVENTORY_BATCH_SIZE) {
+    const skus = soldOut.slice(start, start + SOLD_OUT_INVENTORY_BATCH_SIZE).map(({ sku }) => sku);
+    reads.push(async () => [...await readAbsentItems(skus)]);
+  }
+  if (reads.length === 0) return [...input.inventoryItems];
 
   const absentSkus = new Set<string>();
   let nextCandidateIndex = 0;
   const worker = async (): Promise<void> => {
-    while (nextCandidateIndex < candidates.length) {
-      const candidateIndex = nextCandidateIndex;
+    while (nextCandidateIndex < reads.length) {
+      const read = reads[nextCandidateIndex]!;
       nextCandidateIndex += 1;
-      const candidate = candidates[candidateIndex]!;
       try {
-        if (!await exactItemExists(candidate.sku)) absentSkus.add(candidate.sku);
+        for (const sku of await read()) absentSkus.add(sku);
       } catch {
         // A failed exact probe cannot weaken the complete bulk census. Keep
         // the row and its existing attention state until a later fresh read.
@@ -836,7 +878,7 @@ async function filterExactAbsentInventoryGhosts(
     }
   };
   await Promise.all(Array.from(
-    { length: Math.min(EXACT_INVENTORY_GHOST_PROBE_CONCURRENCY, candidates.length) },
+    { length: Math.min(EXACT_INVENTORY_GHOST_PROBE_CONCURRENCY, reads.length) },
     () => worker(),
   ));
   return input.inventoryItems.filter((entry) => !absentSkus.has(entry.sku));
@@ -1077,7 +1119,7 @@ export async function captureLiveListingCatalog(): Promise<LiveListingCatalogSna
     ebayActiveListings: trading.listings,
     inventoryItems: inventory.items,
     ebayOffers: inventory.offers,
-  }, (sku) => exactInventoryItemExists(accessToken, sku));
+  }, (sku) => exactInventoryItemExists(accessToken, sku), (skus) => readAbsentInventoryItems(accessToken, skus));
   const ebayObservedAtUtc = new Date().toISOString();
   const observedAtUtc = new Date().toISOString();
   const snapshot = catalogProjection('PROJECTION_FAILED', () => buildLiveListingCatalogSnapshot({
@@ -1257,6 +1299,7 @@ export const LIVE_LISTING_CATALOG_SOURCE_TESTING = Object.freeze({
   captureTrading,
   captureInventory,
   exactInventoryItemExists,
+  readAbsentInventoryItems,
   filterExactAbsentInventoryGhosts,
   verifySellerIdentity,
   resetSellerVerificationForTests,

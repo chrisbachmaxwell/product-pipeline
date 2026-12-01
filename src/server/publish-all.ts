@@ -663,26 +663,33 @@ export function startPublishAllRun(
     if (!reconcileArgv || !recoverArgv || !recoverReconcileArgv) return;
     const { jobId, attemptId, intentKey, offerId } = input.dispatchJson;
     const manifestDigest = input.dispatchJson.manifestDigest;
+    const offerMissing = offerId === null && input.dispatchJson.status === 'dispatched-unresolved';
     if (typeof jobId !== 'string' || !SAFE_ID.test(jobId)
       || typeof attemptId !== 'string' || !SAFE_ID.test(attemptId)
       || typeof intentKey !== 'string' || !DIGEST.test(intentKey)
       || typeof manifestDigest !== 'string' || !DIGEST.test(manifestDigest)
-      || typeof offerId !== 'string' || !/^[0-9]{1,19}$/.test(offerId)) return;
+      || (!offerMissing && (typeof offerId !== 'string' || !/^[0-9]{1,19}$/.test(offerId)))) return;
     const values: Record<string, string> = {
       catalogId: input.catalogId, sku: input.sku,
       revisionDigest: input.revisionDigest, manifestDigest,
-      jobId, attemptId, intentKey, evidenceDigest: manifestDigest, offerId,
+      jobId, attemptId, intentKey, evidenceDigest: manifestDigest,
     };
     try {
-      const reconciled = await runStep(substituteArgv(reconcileArgv, values));
+      const reconciled = await runStep(substituteArgv(reconcileArgv, {
+        ...values, offerId: typeof offerId === 'string' ? offerId : 'none',
+      }));
       if (reconciled.json?.unresolvedCode !== 'CREATE_OFFER_UNPUBLISHED') return;
-      const recovered = await runStep(substituteArgv(recoverArgv, values));
+      const observedOfferId = offerId ?? reconciled.json.offerId;
+      if (observedOfferId !== null
+        && (typeof observedOfferId !== 'string' || !/^[0-9]{1,19}$/.test(observedOfferId))) return;
+      const recoveryValues = { ...values, offerId: observedOfferId ?? 'none' };
+      const recovered = await runStep(substituteArgv(recoverArgv, recoveryValues));
       const recoveryJobId = recovered.json?.recoveryJobId;
       const recoveryAttemptId = recovered.json?.recoveryAttemptId;
       if (typeof recoveryJobId !== 'string' || !SAFE_ID.test(recoveryJobId)
         || typeof recoveryAttemptId !== 'string' || !SAFE_ID.test(recoveryAttemptId)) return;
       await runStep(substituteArgv(recoverReconcileArgv, {
-        ...values, recoveryJobId, recoveryAttemptId,
+        ...recoveryValues, recoveryJobId, recoveryAttemptId,
       }));
     } catch {
       // Best-effort: the item shows Fix needed and the UI recovery button

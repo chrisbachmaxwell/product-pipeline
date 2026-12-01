@@ -1254,7 +1254,7 @@ describe('strict live source parsers', () => {
       calls.push(sku);
       if (sku === 'FAILED') throw new Error('redacted provider failure');
       return sku !== 'ABSENT';
-    });
+    }, async () => []);
 
     expect(calls.sort()).toEqual(['ABSENT', 'FAILED', 'PRESENT']);
     expect(result.map((entry) => entry.sku)).toEqual([
@@ -1273,7 +1273,8 @@ describe('strict live source parsers', () => {
     const items = variants.map((entry) => item(entry.sku));
     const activeListings = [active('200', 'WITH-LISTING')];
     const offers = [offer({ sku: 'WITH-OFFER', status: 'UNPUBLISHED', listingId: null, listingStatus: null })];
-    const exactRead = vi.fn(async (sku: string) => sku === 'REAL-ITEM');
+    const exactRead = vi.fn(async () => true);
+    const bulkRead = vi.fn(async (skus: readonly string[]) => skus.filter((sku) => sku !== 'REAL-ITEM'));
 
     expect(snapshot({ variants, items, active: activeListings, offers }).summary.attention).toBe(4);
     const filtered = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
@@ -1281,16 +1282,18 @@ describe('strict live source parsers', () => {
       ebayActiveListings: activeListings,
       inventoryItems: items,
       ebayOffers: offers,
-    }, exactRead);
+    }, exactRead, bulkRead);
     const refreshed = snapshot({ variants, items: filtered, active: activeListings, offers });
 
-    expect(exactRead.mock.calls.map(([sku]) => sku)).toEqual(['SOLD-OUT-CAMERA', 'SOLD-OUT-BAG', 'REAL-ITEM']);
+    expect(exactRead).not.toHaveBeenCalled();
+    expect(bulkRead).toHaveBeenCalledExactlyOnceWith(['SOLD-OUT-CAMERA', 'SOLD-OUT-BAG', 'REAL-ITEM']);
     expect(refreshed.rows.map((row) => row.shopify?.sku).sort()).toEqual(['REAL-ITEM', 'WITH-LISTING', 'WITH-OFFER']);
     expect(refreshed.summary).toMatchObject({ attention: 2, active: 1, readyToList: 0 });
   });
 
   it('keeps sold-out inventory entries when multiple Shopify variants share the SKU', async () => {
     const exactRead = vi.fn(async () => false);
+    const bulkRead = vi.fn(async () => ['SHARED-SKU']);
     const items = [item('SHARED-SKU')];
     const filtered = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
       shopifyVariants: [
@@ -1300,9 +1303,10 @@ describe('strict live source parsers', () => {
       ebayActiveListings: [],
       inventoryItems: items,
       ebayOffers: [],
-    }, exactRead);
+    }, exactRead, bulkRead);
 
     expect(exactRead).not.toHaveBeenCalled();
+    expect(bulkRead).not.toHaveBeenCalled();
     expect(filtered).toEqual(items);
   });
 
@@ -1314,7 +1318,7 @@ describe('strict live source parsers', () => {
     let maximumInFlight = 0;
     const result = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
       shopifyVariants: skus.map((sku, index) => variant({
-        sku, variantId: `gid://shopify/ProductVariant/${index + 100}`, available: index === 0 ? 0 : 1,
+        sku, variantId: `gid://shopify/ProductVariant/${index + 100}`,
       })),
       ebayActiveListings: [],
       inventoryItems: skus.map((sku) => item(sku)),
@@ -1326,13 +1330,66 @@ describe('strict live source parsers', () => {
       await new Promise((resolve) => { setTimeout(resolve, 2); });
       inFlight -= 1;
       return false;
-    });
+    }, async () => []);
 
     expect(calls).toBe(LIVE_LISTING_CATALOG_SOURCE_TESTING.EXACT_INVENTORY_GHOST_PROBE_LIMIT);
     expect(maximumInFlight).toBe(
       LIVE_LISTING_CATALOG_SOURCE_TESTING.EXACT_INVENTORY_GHOST_PROBE_CONCURRENCY,
     );
-    expect(result.map((entry) => entry.sku)).toEqual([skus[0], ...skus.slice(21)]);
+    expect(result.map((entry) => entry.sku)).toEqual(skus.slice(20));
+  });
+
+  it('checks all 456 eligible sold-out rows in bounded batches and keeps unknown results', async () => {
+    const skus = Array.from({ length: 456 }, (_, index) => `SOLD-${index}`);
+    const bulkRead = vi.fn(async (batch: readonly string[]) => {
+      if (batch.includes('SOLD-25')) throw new Error('provider temporarily unavailable');
+      return batch.filter((sku) => sku !== 'SOLD-455');
+    });
+    const remaining = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
+      shopifyVariants: skus.map((sku, index) => variant({
+        sku, variantId: `gid://shopify/ProductVariant/${index + 100}`, available: 0,
+      })),
+      ebayActiveListings: [],
+      inventoryItems: skus.map((sku) => item(sku)),
+      ebayOffers: [],
+    }, async () => true, bulkRead);
+
+    expect(bulkRead).toHaveBeenCalledTimes(19);
+    expect(bulkRead.mock.calls.every(([batch]) => batch.length <= 25)).toBe(true);
+    expect(bulkRead.mock.calls.flat(2)).toEqual(skus);
+    expect(remaining.map(({ sku }) => sku)).toEqual([...skus.slice(25, 50), 'SOLD-455']);
+  });
+
+  it('accepts only an exact per-SKU Inventory not-found result from the bulk read', async () => {
+    const itemNotFound = { errorId: 25702, domain: 'API_INVENTORY' };
+    const request = vi.fn(async (_url: unknown, _init: unknown) => new Response(JSON.stringify({ responses: [
+      { sku: 'ABSENT', statusCode: 404, errors: [itemNotFound] },
+      { sku: 'PRESENT', statusCode: 200, inventoryItem: { sku: 'PRESENT' } },
+      { sku: 'OTHER-ERROR', statusCode: 404, errors: [{ ...itemNotFound, errorId: 25710 }] },
+    ] }), { status: 207 }));
+    const skus = ['ABSENT', 'PRESENT', 'OTHER-ERROR'];
+    try {
+      globalThis.fetch = request as typeof fetch;
+      await expect(LIVE_LISTING_CATALOG_SOURCE_TESTING.readAbsentInventoryItems('fixture-token', skus))
+        .resolves.toEqual(['ABSENT']);
+      expect(request).toHaveBeenCalledWith(
+        'https://api.ebay.com/sell/inventory/v1/bulk_get_inventory_item',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ requests: skus.map((sku) => ({ sku })) }) }),
+      );
+      request.mockImplementationOnce(async () => jsonResponse({ responses: [
+        { sku: 'ABSENT', statusCode: 404, errors: [itemNotFound] },
+        { sku: 'PRESENT', statusCode: 200 },
+        { sku: 'PRESENT', statusCode: 404, errors: [itemNotFound] },
+      ] }));
+      await expect(LIVE_LISTING_CATALOG_SOURCE_TESTING.readAbsentInventoryItems('fixture-token', skus))
+        .rejects.toThrow('Live listing catalog is unavailable');
+      request.mockResolvedValueOnce(new Response('{}', { status: 503 }));
+      await expect(LIVE_LISTING_CATALOG_SOURCE_TESTING.readAbsentInventoryItems('fixture-token', skus))
+        .rejects.toThrow('Live listing catalog is unavailable');
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('accepts exact Inventory 404 as absent and requires a matching SKU on success', async () => {

@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Verify more sold-out eBay inventory entries and reconcile interrupted publishes
+
+The catalog can now check up to 500 eligible sold-out SKUs per scan using eBay’s read-only bulk inventory lookup. Each SKU needs a matching not-found result before the app drops its stale bulk entry. Offer-backed, present, and inconclusive rows stay visible. Both publish entry points now reconcile an interrupted create even if eBay returned no offer ID, using the same ledger-bound recovery and zero-offer checks. The single-item route also recognizes the current CLI success status, preventing a verified publish from showing a cleanup error.
+
 ### 2026-12-01: Recheck sold-out eBay inventory entries by SKU
 
 The Listings page could show leftover eBay draft data on a sold-out SKU even when the cleanup route could find no unresolved create. The catalog now checks eligible sold-out SKUs against eBay’s exact item endpoint after ruling out offers and active listings, keeping the existing probe limit and priority for in-stock items. An exact 404 clears the stale bulk entry. Confirmed items and uncertain reads still require attention. The cleanup error now points to operator verification when the route lacks a matching publish attempt.
