@@ -133,10 +133,11 @@ export function createListingPublishRouter(dependencies: Readonly<{
     const attemptId = input.dispatchJson.attemptId;
     const intentKey = input.dispatchJson.intentKey;
     const offerId = input.dispatchJson.offerId;
+    const offerMissing = offerId === null && input.dispatchJson.status === 'dispatched-unresolved';
     if (typeof jobId !== 'string' || !SAFE_ID.test(jobId)
       || typeof attemptId !== 'string' || !SAFE_ID.test(attemptId)
       || typeof intentKey !== 'string' || !DIGEST.test(intentKey)
-      || typeof offerId !== 'string' || !/^[0-9]{1,19}$/.test(offerId)) return 'skipped';
+      || (!offerMissing && (typeof offerId !== 'string' || !/^[0-9]{1,19}$/.test(offerId)))) return 'skipped';
     return runResidueRecovery({
       catalogId: input.catalogId,
       sku: input.sku,
@@ -145,7 +146,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
       attemptId,
       intentKey,
       evidenceDigest: input.manifestDigest,
-      offerId,
+      offerId: typeof offerId === 'string' ? offerId : undefined,
     });
   }
 
@@ -279,7 +280,8 @@ export function createListingPublishRouter(dependencies: Readonly<{
         // returned a green "Published" banner while the offer sat
         // UNPUBLISHED. Only a reconciled create with a listing id may report
         // success; anything else is surfaced as unresolved for recovery.
-        if (status !== 'created-and-reconciled' || listingId === null) {
+        const reconciled = status === 'dispatched-and-reconciled' || status === 'created-and-reconciled';
+        if (!reconciled || listingId === null) {
           const rawMessages = dispatched.json?.dispatchFailureEbayErrorMessages;
           const providerMessages = Array.isArray(rawMessages)
             ? rawMessages.filter((entry): entry is string => typeof entry === 'string').slice(0, 2)
@@ -293,6 +295,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
               dispatchJson: dispatched.json,
             });
           info(`[Listing Publish] ${sku}: residue cleanup ${cleanup}`);
+          if (cleanup === 'removed') void refreshCatalog().catch(() => undefined);
           const cleanupNote = cleanup === 'removed'
             ? ' Leftover eBay data from this attempt was cleaned up automatically.'
             : ' Leftover eBay draft data may remain; the item can show Fix needed until it is cleared.';

@@ -1123,6 +1123,34 @@ describe('publish-all eBay availability lag on publish (incident #254)', () => {
     return { json: { status: 'recovered-and-reconciled' } };
   };
 
+  it('reconciles an item-only failure at create-offer even without a retry', async () => {
+    arm();
+    armRecovery();
+    const calls: string[][] = [];
+    const { run } = startPublishAllRun('test', dependencies({
+      getCategoryAspects: noMissingAspects,
+      runStep: async (argv) => {
+        calls.push([...argv]);
+        if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
+        if (argv[1] === 'dispatch-create') return { json: {
+          ...availabilityLag.json, offerId: null, dispatchFailureStage: 'create_offer',
+          dispatchFailureEbayErrorMessages: ['eBay refused the offer.'],
+        } };
+        if (argv[1] === 'reconcile-create') return {
+          json: { unresolvedCode: 'CREATE_OFFER_UNPUBLISHED', offerId: null },
+        };
+        return cleanupStep(argv);
+      },
+    }, [], calls));
+    await run;
+
+    expect(calls.map((argv) => argv[1])).toEqual([
+      'preflight-create', 'dispatch-create', 'reconcile-create', 'recover-create', 'recover-reconcile',
+    ]);
+    expect(calls[3]).toContain('none');
+    expect(getPublishAllStatus().items[0]).toMatchObject({ status: 'failed' });
+  });
+
   it('classifies only a publish-stage "Availability not found" as eBay lag', () => {
     expect(providerFailure(availabilityLag.json)).toEqual({
       transient: true, availabilityLag: true,

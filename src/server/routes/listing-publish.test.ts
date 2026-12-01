@@ -128,19 +128,41 @@ describe('listing publish route', () => {
       .toBeLessThan(serverSource.indexOf('app.use(listingPublishRoutes);'));
   });
 
-  it('publishes: preflight digest flows into dispatch, argv fully substituted', async () => {
+  it.each(['dispatched-and-reconciled', 'created-and-reconciled'])(
+    'publishes when the ceremony verifies %s', async (status) => {
     const h = harness({
       kind: 'shopify_session',
       preflightJson: { status: 'preview', manifestDigest: MANIFEST },
-      dispatchJson: { status: 'created-and-reconciled', listingId: '147000000001', offerId: '9-1' },
+      dispatchJson: { status, listingId: '147000000001', offerId: '9-1' },
     });
     const response = await post(h.app, '/api/listing-publish', validBody);
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ status: 'created-and-reconciled', listingId: '147000000001' });
+    expect(response.body).toMatchObject({ status, listingId: '147000000001' });
     expect(h.calls).toHaveLength(2);
     expect(h.calls[0]).toContain(CATALOG_ID);
     expect(h.calls[1]).toContain(MANIFEST);
     expect(h.calls[1].join(' ')).not.toContain('{');
+  });
+
+  it('automatically reconciles an interrupted publish that returned no offer ID', async () => {
+    const h = harness({
+      kind: 'shopify_session',
+      preflightJson: { status: 'preview', manifestDigest: MANIFEST },
+      dispatchJson: { ...UNRESOLVED_CREATE, status: 'dispatched-unresolved', offerId: null },
+      reconcileJson: { status: 'unresolved', unresolvedCode: 'CREATE_OFFER_UNPUBLISHED', offerId: null },
+      recoverJson: {
+        recoveryJobId: 'listing-create-recovery-job:33333333-3333-3333-3333-333333333333',
+        recoveryAttemptId: 'listing-create-recovery-attempt:44444444-4444-4444-4444-444444444444',
+      },
+      recoverReconcileJson: { status: 'recovered-and-reconciled' },
+    });
+    const response = await post(h.app, '/api/listing-publish', validBody);
+    expect(response.status).toBe(502);
+    expect(response.body).toMatchObject({ code: 'PUBLISH_UNRESOLVED', cleanup: 'removed' });
+    expect(h.calls.map((call) => call[1])).toEqual([
+      'preflight-create', 'dispatch-create', 'reconcile', 'recover-create', 'recover-reconcile',
+    ]);
+    expect(h.calls[3]).toEqual(expect.arrayContaining(['--offer-id', 'none', UNRESOLVED_CREATE.jobId]));
   });
 
   it('refuses without an exact Shopify session — the click IS the approval', async () => {
