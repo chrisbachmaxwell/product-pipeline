@@ -127,12 +127,13 @@ const response = (
 });
 
 describe('stocked listings operator UI', () => {
-  it('uses one compact filter for all four operator states', () => {
+  it('uses one compact filter for the operator listing states', () => {
     expect(LISTING_FILTERS).toEqual([
       { label: 'All', value: 'all' },
       { label: 'Fix needed', value: 'attention' },
       { label: 'Not on eBay', value: 'not_listed' },
       { label: 'On eBay', value: 'active' },
+      { label: 'Sold out', value: 'sold_out' },
       { label: 'Checking', value: 'unknown' },
     ]);
     expect(listingFilterOptions(response().summary)).toEqual([
@@ -140,6 +141,7 @@ describe('stocked listings operator UI', () => {
       { label: 'Fix needed (0)', value: 'attention' },
       { label: 'Not on eBay (0)', value: 'not_listed' },
       { label: 'On eBay (1)', value: 'active' },
+      { label: 'Sold out (0)', value: 'sold_out' },
       { label: 'Checking (0)', value: 'unknown' },
     ]);
   });
@@ -149,6 +151,7 @@ describe('stocked listings operator UI', () => {
     expect(listingStatusLabel('not_listed')).toBe('Not on eBay');
     expect(listingStatusLabel('unknown')).toBe('Checking…');
     expect(listingStatusLabel('attention')).toBe('Fix needed');
+    expect(listingStatusLabel('sold_out')).toBe('Sold out · offer retained');
     expect(listingActionLabel('active')).toBe('View');
     expect(listingActionLabel('not_listed')).toBe('Review');
     expect(listingActionLabel('attention')).toBe('Details');

@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Keep retained sold-out eBay offers out of listing review
+
+The signed-in catalog reported unpublished Inventory offers with ended and out-of-stock listing states on sold-out products. ProductPipeline now shows a sold-out state for an unambiguous zero-stock SKU with a single Inventory item, a single unpublished offer bound to a historical listing, and no live listing. It preserves the offer for restock. A newly unpublished offer with no historical listing, unknown stock, conflicting identity, or a stocked product still needs review.
+
 ### 2026-12-01: Show eBay inventory and offer evidence in listing review
 
 The signed-in Listings queue showed 456 review rows after the bulk inventory verification release. Of those, 405 displayed leftover eBay data and zero Shopify stock, 10 displayed leftover data at other stock levels, and 41 were inactive Shopify products. Listing review now reports the exact-SKU inventory and offer counts and the offer states from the existing catalog read. This makes it possible to identify retained offers and item-only records before deciding which cleanup is appropriate.

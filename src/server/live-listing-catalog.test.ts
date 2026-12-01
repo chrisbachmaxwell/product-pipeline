@@ -141,6 +141,31 @@ describe('live listing catalog truth reducer', () => {
     });
   });
 
+  it.each(['ENDED', 'OUT_OF_STOCK'])('recognizes a sold-out SKU with a retained %s offer without clearing its inventory data', (listingStatus) => {
+    const offers = [offer({ status: 'UNPUBLISHED', listingStatus })];
+    const items = [item()];
+    const built = snapshot({ variants: [variant({ available: 0, productStatus: 'ARCHIVED' })], items, offers });
+    expect(built.rows[0]).toMatchObject({
+      lifecycleStatus: 'sold_out', readyToList: false,
+      ebay: { listingId: null, inventoryItemCount: 1, offerCount: 1, unpublishedArtifactCount: 2 },
+      audit: { attentionReasons: [] },
+    });
+    expect(built.summary).toMatchObject({ soldOut: 1, attention: 0, readyToList: 0 });
+    const page = { limit: 10, offset: 0, nowEpochMs: Date.parse(observedAtUtc) };
+    expect(projectLiveListingCatalogPage(built, { ...page, status: 'attention' }).total).toBe(0);
+    expect(projectLiveListingCatalogPage(built, { ...page, status: 'sold_out' }).total).toBe(1);
+    expect(snapshot({ variants: [variant({ available: 1 })], items, offers }).rows[0])
+      .toMatchObject({ lifecycleStatus: 'attention', readyToList: false });
+    expect(snapshot({ variants: [variant({ available: null })], items, offers }).rows[0])
+      .toMatchObject({ lifecycleStatus: 'attention', readyToList: false });
+    expect(snapshot({
+      variants: [variant({ available: 0 })], items,
+      offers: [offer({ status: 'UNPUBLISHED', listingId: null, listingStatus })],
+    }).rows[0]).toMatchObject({ lifecycleStatus: 'attention' });
+    expect(snapshot({ variants: [variant({ available: 0 })], items, offers, active: [active('100', 'OTHER')] }).rows)
+      .toContainEqual(expect.objectContaining({ shopify: expect.anything(), lifecycleStatus: 'attention' }));
+  });
+
   it('marks missing, duplicate, nonactive, same-source, and cross-source near-collision SKUs attention', () => {
     const missing = snapshot({ variants: [variant({ sku: '   ' })] }).rows[0]!;
     expect(missing.audit.attentionReasons).toContain('shopify_sku_missing');

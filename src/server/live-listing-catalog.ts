@@ -1,7 +1,7 @@
 import { deriveCondition } from '../shared/condition-tags.js';
 import { hasEbayHoldTag } from '../shared/ebay-hold-tag.js';
 
-export type LiveListingStatus = 'active' | 'not_listed' | 'attention' | 'unknown';
+export type LiveListingStatus = 'active' | 'not_listed' | 'sold_out' | 'attention' | 'unknown';
 
 export type ListingAttentionReason =
   | 'shopify_product_not_active'
@@ -208,6 +208,7 @@ export type LiveListingCatalogSnapshot = Readonly<{
   summary: Readonly<{
     active: number;
     notListed: number;
+    soldOut?: number;
     attention: number;
     unknown: number;
     totalInStock: number;
@@ -443,6 +444,7 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     ebaySkuValues,
   );
   const activeBySku = groupBy(input.ebayActiveListings, (value) => value.sku);
+  const activeListingIds = new Set(input.ebayActiveListings.map((value) => value.listingId));
   const inventoryBySku = groupBy(input.ebayInventoryItems, (value) => value.sku);
   const offersBySku = groupBy(input.ebayOffers, (value) => value.sku);
 
@@ -482,6 +484,16 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
       ambiguousActiveMatchCount += 1;
     }
 
+    // eBay keeps the unpublished offer for a previous listing after sell-out.
+    // Require the historical listing identity and explicit provider status;
+    // a new, unpublished offer from a failed create can lack both.
+    const storedOffer = offers.length === 1 ? offers[0] : undefined;
+    const retainedSoldOutOffer = soldOut && reasons.size === 0 && activeMatches.length === 0
+      && inventoryItems.length === 1 && storedOffer?.status === 'UNPUBLISHED'
+      && (storedOffer.listingStatus === 'ENDED' || storedOffer.listingStatus === 'OUT_OF_STOCK')
+      && storedOffer.listingId !== null && /^[0-9]{1,19}$/u.test(storedOffer.listingId)
+      && !activeListingIds.has(storedOffer.listingId);
+
     // A DRAFT or ARCHIVED product blocks nothing when it has exactly one
     // live eBay listing: the SKU join is exact and price/quantity are known,
     // and that listing still needs maintaining -- above all its zero written
@@ -491,7 +503,8 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     // SKU 6473A003-U639, archived at 0 stock while eBay still offered 1.
     // Without a live listing the flag stands, which also keeps draft and
     // archived products out of the not-listed (create-candidate) bucket.
-    if (variant.productStatus.toUpperCase() !== 'ACTIVE' && activeMatches.length !== 1) {
+    if (variant.productStatus.toUpperCase() !== 'ACTIVE' && activeMatches.length !== 1
+      && !retainedSoldOutOffer) {
       reasons.add('shopify_product_not_active');
     }
 
@@ -538,15 +551,13 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
       // rows). The counts stay truthful (unpublishedArtifactCount > 0), and
       // the reason returns once the listing has ended, so the leftover data
       // is still cleaned up afterwards.
-      if (!ambiguityBlocksNothing) reasons.add('ebay_unpublished_artifact');
+      if (!ambiguityBlocksNothing && !retainedSoldOutOffer) reasons.add('ebay_unpublished_artifact');
       unpublishedArtifactSkuCount += 1;
     }
 
-    const lifecycleStatus: LiveListingStatus = reasons.size > 0
-      ? 'attention'
-      : activeMatches.length === 1
-        ? 'active'
-        : 'not_listed';
+    const lifecycleStatus: LiveListingStatus = retainedSoldOutOffer ? 'sold_out'
+      : reasons.size > 0 ? 'attention'
+        : activeMatches.length === 1 ? 'active' : 'not_listed';
     const matchingOffer = activeListing
       ? offers.find((offer) => offer.listingId === activeListing.listingId) ?? null
       : null;
@@ -591,7 +602,7 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
         inventoryItemCount: inventoryItems.length,
         offerCount: offers.length,
         unpublishedArtifactCount,
-        ...(reasons.has('ebay_unpublished_artifact') ? {
+        ...(retainedSoldOutOffer || reasons.has('ebay_unpublished_artifact') ? {
           artifactOfferStates: Object.freeze([...new Set(offers.map((offer) =>
             [offer.status ?? 'UNKNOWN', offer.listingStatus].filter(Boolean).join(' / ')))].sort()),
         } : {}),
@@ -664,6 +675,7 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
   const summary = Object.freeze({
     active: rows.filter((row) => row.lifecycleStatus === 'active').length,
     notListed: rows.filter((row) => row.lifecycleStatus === 'not_listed').length,
+    soldOut: rows.filter((row) => row.lifecycleStatus === 'sold_out').length,
     attention: rows.filter((row) => row.lifecycleStatus === 'attention').length,
     unknown: 0,
     totalInStock: rows.filter((row) => typeof row.shopify?.available === 'number'
@@ -755,6 +767,7 @@ export function projectLiveListingCatalogPage(
     ? Object.freeze({
         active: 0,
         notListed: 0,
+        soldOut: 0,
         attention: 0,
         unknown: projectedRows.length,
         totalInStock: snapshot.summary.totalInStock,

@@ -11,6 +11,7 @@ export const LISTING_FILTERS: Array<{ label: string; value: ListingFilter }> = [
   { label: 'Fix needed', value: 'attention' },
   { label: 'Not on eBay', value: 'not_listed' },
   { label: 'On eBay', value: 'active' },
+  { label: 'Sold out', value: 'sold_out' },
   { label: 'Checking', value: 'unknown' },
 ];
 
@@ -23,6 +24,7 @@ export const listingFilterOptions = (
     attention: summary.attention,
     not_listed: summary.notListed,
     active: summary.active,
+    sold_out: summary.soldOut ?? 0,
     unknown: summary.unknown,
   };
   return LISTING_FILTERS.map((option) => ({
@@ -39,6 +41,7 @@ export const listingStatusLabel = (
   readyToList?: boolean,
 ): string => {
   if (status === 'active') return 'On eBay';
+  if (status === 'sold_out') return 'Sold out · offer retained';
   if (status === 'not_listed') return readyToList ? 'Ready to list' : 'Not on eBay';
   if (status === 'unknown') return 'Checking…';
   return 'Fix needed';
@@ -127,6 +130,7 @@ export const isLiveCatalogResponse = (
     response.summary?.active,
     response.summary?.notListed,
     response.summary?.attention,
+    response.summary?.soldOut ?? 0,
     response.summary?.unknown,
     response.summary?.totalInStock,
     response.summary?.totalVisible,
@@ -161,14 +165,14 @@ export const isLiveCatalogResponse = (
   if (
     response.summary.totalVisible !==
     response.summary.active + response.summary.notListed + response.summary.attention
-      + response.summary.unknown
+      + response.summary.unknown + (response.summary.soldOut ?? 0)
     || response.summary.totalInStock > response.summary.totalVisible
   ) {
     return false;
   }
 
   const validStatuses = new Set<AuthoritativeListingStatus>([
-    'active', 'not_listed', 'attention', 'unknown',
+    'active', 'not_listed', 'sold_out', 'attention', 'unknown',
   ]);
   const validAttentionReasons = new Set<AuthoritativeListingItem['audit']['attentionReasons'][number]>([
     'shopify_product_not_active',
@@ -246,6 +250,17 @@ export const isLiveCatalogResponse = (
         listing.audit.unresolvedCount === 0 &&
         listing.audit.attentionReasons.length === 0;
     }
+    if (listing.lifecycleStatus === 'sold_out') {
+      return typeof listing.shopify?.available === 'number' && listing.shopify.available <= 0 &&
+        listing.ebay.activeMatchCount === 0 && listing.ebay.listingId === null &&
+        listing.ebay.offerId === null && listing.ebay.url === null &&
+        listing.ebay.inventoryItemCount === 1 && listing.ebay.offerCount === 1 &&
+        listing.ebay.unpublishedArtifactCount === 2 &&
+        (listing.ebay.artifactOfferStates?.[0] === 'UNPUBLISHED / ENDED' ||
+          listing.ebay.artifactOfferStates?.[0] === 'UNPUBLISHED / OUT_OF_STOCK') &&
+        listing.readyToList !== true && listing.audit.unresolvedCount === 0 &&
+        listing.audit.attentionReasons.length === 0;
+    }
     if (listing.lifecycleStatus === 'not_listed') {
       return listing.shopify !== null &&
         typeof listing.shopify.available === 'number' && listing.shopify.available > 0 &&
@@ -285,6 +300,7 @@ export const isLiveCatalogResponse = (
         response.summary.active === 0 &&
         response.summary.notListed === 0 &&
         response.summary.attention === 0 &&
+        (response.summary.soldOut ?? 0) === 0 &&
         response.summary.unknown === response.summary.totalVisible)) &&
     !Number.isNaN(new Date(response.coverage.shopify.observedAtUtc).getTime()) &&
     !Number.isNaN(new Date(response.coverage.ebay.observedAtUtc).getTime()) &&

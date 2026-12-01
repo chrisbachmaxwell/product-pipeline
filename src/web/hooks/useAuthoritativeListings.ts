@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { apiClient } from './useApi';
 
-export type AuthoritativeListingStatus = 'active' | 'not_listed' | 'attention' | 'unknown';
+export type AuthoritativeListingStatus = 'active' | 'not_listed' | 'sold_out' | 'attention' | 'unknown';
 export type ListingAttentionReason =
   | 'shopify_product_not_active'
   | 'shopify_sku_missing'
@@ -81,6 +81,7 @@ export interface AuthoritativeListingsResponse {
   summary: {
     active: number;
     notListed: number;
+    soldOut?: number;
     attention: number;
     unknown: number;
     readyToList?: number;
