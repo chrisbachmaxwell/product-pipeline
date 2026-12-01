@@ -113,6 +113,15 @@ function snapshot(input: Readonly<{
 }
 
 describe('live listing catalog truth reducer', () => {
+  it('rejects an empty Trading census when Inventory still sees a published active listing', () => {
+    const missedActiveOffers = LIVE_LISTING_CATALOG_SOURCE_TESTING.tradingMissedActiveOffers;
+    expect(missedActiveOffers(0, [offer()])).toBe(true);
+    expect(missedActiveOffers(1, [offer()])).toBe(false);
+    expect(missedActiveOffers(0, [offer({ listingStatus: 'OUT_OF_STOCK' })])).toBe(false);
+    expect(missedActiveOffers(0, [offer({ listingId: null })])).toBe(false);
+    expect(missedActiveOffers(0, [])).toBe(false);
+  });
+
   it.each([
     ['not_listed', [], [], []],
     ['attention', [], [item()], []],
