@@ -1383,6 +1383,10 @@ describe('strict live source parsers', () => {
       ] }));
       await expect(LIVE_LISTING_CATALOG_SOURCE_TESTING.readAbsentInventoryItems('fixture-token', skus))
         .rejects.toThrow('Live listing catalog is unavailable');
+      request.mockResolvedValueOnce(new Response('{}', { status: 503 }));
+      await expect(LIVE_LISTING_CATALOG_SOURCE_TESTING.readAbsentInventoryItems('fixture-token', skus))
+        .rejects.toThrow('Live listing catalog is unavailable');
+      expect(request).toHaveBeenCalledTimes(3);
     } finally {
       globalThis.fetch = originalFetch;
     }

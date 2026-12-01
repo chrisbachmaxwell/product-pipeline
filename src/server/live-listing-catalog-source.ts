@@ -41,6 +41,7 @@ const EXACT_INVENTORY_GHOST_PROBE_LIMIT = 20;
 const EXACT_INVENTORY_GHOST_PROBE_CONCURRENCY = 4;
 const SOLD_OUT_INVENTORY_BATCH_SIZE = 25;
 const SOLD_OUT_INVENTORY_BATCH_LIMIT = 20;
+const SOLD_OUT_INVENTORY_PROBE_TIMEOUT_MS = 5_000;
 // 5 minutes: UI reads reuse the snapshot; freshness when something actually
 // CHANGES comes from the event layer (Shopify webhooks + eBay push call
 // refreshIfStale), so a longer TTL is only visible when nothing changed.
@@ -166,9 +167,10 @@ async function boundedFetchText(
   fetchImpl: FetchLike,
   url: string,
   init: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<{ status: number; ok: boolean; text: string }> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal });
     const declaredLength = Number(response.headers.get('content-length') ?? '0');
@@ -792,8 +794,9 @@ async function readAbsentInventoryItems(
 ): Promise<readonly string[]> {
   const expected = new Set(skus);
   if (skus.length === 0 || skus.length > SOLD_OUT_INVENTORY_BATCH_SIZE || expected.size !== skus.length) deny();
-  // eBay's bulkGetInventoryItem is a read, despite using a POST body.
-  const response = await censusFetchText('https://api.ebay.com/sell/inventory/v1/bulk_get_inventory_item', {
+  // eBay's bulkGetInventoryItem is a read, despite using a POST body. Optional
+  // probes get one short attempt so a slow batch cannot delay the main census.
+  const response = await boundedFetchText(fetch, 'https://api.ebay.com/sell/inventory/v1/bulk_get_inventory_item', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -802,7 +805,7 @@ async function readAbsentInventoryItems(
       'Accept-Language': 'en-US',
     },
     body: JSON.stringify({ requests: skus.map((sku) => ({ sku })) }),
-  }, transientHttp);
+  }, SOLD_OUT_INVENTORY_PROBE_TIMEOUT_MS);
   if (response.status !== 200 && response.status !== 207) deny();
   const results: unknown = parseJsonRecord(response.text).responses;
   if (!Array.isArray(results) || results.length !== expected.size) deny();
