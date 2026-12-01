@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Clear aging publish warnings for verified retained offers
+
+The watchdog now clears aging publish warnings when a fresh catalog confirms the exact SKU has a retained sold-out eBay offer. The publish attempt stays in the audit ledger. Warnings remain available for genuine drafts, stale catalog observations, and items that need review after restock.
+
 ### 2026-12-01: Refuse an empty eBay active catalog contradicted by Inventory
 
 During verification, eBay Trading briefly returned zero active listings while Inventory still reported published active offers. Shopify displayed 148 reviews and 44 ready-to-list products from that snapshot. ProductPipeline now retries the Trading read once if Inventory provides a concrete active listing. If the retry gives the same contradiction, the catalog reports a failed refresh and blocks publishing from that observation.

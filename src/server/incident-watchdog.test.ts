@@ -105,6 +105,27 @@ describe('evaluateIncidentCandidates', () => {
       nowMs: NOW,
     })).toEqual([]);
   });
+
+  it('clears old publish warnings for freshly verified retained offers and resumes warning on restock', () => {
+    const signals = {
+      oldestUnresolvedOrder: null, unresolvedFulfillments: [], repeatedPriceFailures: [], repeatedEndFailures: [],
+      unresolvedCreates: ['RETAINED', 'DRAFT'].map((sku) => ({
+        sku, jobId: sku, reservedAtUtc: new Date(NOW - 2 * 3_600_000).toISOString(),
+      })),
+    };
+    const rows = [
+      { ...row('RETAINED', 0, null), lifecycleStatus: 'sold_out' },
+      { ...row('DRAFT', 0, null), lifecycleStatus: 'attention' },
+    ];
+    const warned = (observedAtUtc: string, listingRows: typeof rows, refreshFailed = false) => evaluateIncidentCandidates({
+      snapshot: { observedAtUtc, rows: listingRows, refreshFailed }, signals, nowMs: NOW,
+    }).filter((candidate) => candidate.code === 'UNRESOLVED_CREATE_AGING').map((candidate) => candidate.sku);
+    expect(warned(FRESH, rows)).toEqual(['DRAFT']);
+    expect(warned(FRESH, rows, true)).toEqual(['RETAINED', 'DRAFT']);
+    expect(warned(new Date(NOW - 6 * 60_000).toISOString(), rows)).toEqual(['RETAINED', 'DRAFT']);
+    expect(warned(FRESH, [{ ...row('RETAINED', 1, null), lifecycleStatus: 'attention' }, rows[1]!]))
+      .toEqual(['RETAINED', 'DRAFT']);
+  });
 });
 
 describe('runWatchdogOnce', () => {
