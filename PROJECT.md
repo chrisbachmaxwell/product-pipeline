@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Recheck sold-out eBay inventory entries by SKU
+
+The Listings page could show leftover eBay draft data on a sold-out SKU even when the cleanup route could find no unresolved create. The catalog now checks eligible sold-out SKUs against eBay’s exact item endpoint after ruling out offers and active listings, keeping the existing probe limit and priority for in-stock items. An exact 404 clears the stale bulk entry. Confirmed items and uncertain reads still require attention. The cleanup error now points to operator verification when the route lacks a matching publish attempt.
+
 ### 2026-12-01: Codex Cloud setup for the incoming maintainer
 
 Added the [cloud handoff](docs/TEAM_ONBOARDING.md#codex-cloud-maintainer-setup) for the shared repository. It includes the CI setup prompt, the first read-only task, and named-account checks for Shopify, Seller Hub and Railway. The brain’s task router points maintainers to these steps.

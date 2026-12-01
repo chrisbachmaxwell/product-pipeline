@@ -264,6 +264,7 @@ describe('listing publish route', () => {
       { catalogId: CATALOG_ID, sku: '2882A001-U002' });
     expect(response.status).toBe(404);
     expect(response.body.code).toBe('RECOVERY_NOTHING_UNRESOLVED');
+    expect(response.body.error).toContain('verify the inventory item and offers on eBay');
     expect(h.calls).toHaveLength(0);
   });
 

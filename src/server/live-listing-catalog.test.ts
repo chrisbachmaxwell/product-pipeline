@@ -1237,14 +1237,14 @@ describe('strict live source parsers', () => {
     },
   );
 
-  it('filters only an exact-absent positive-stock collection ghost and fails closed', async () => {
-    const skus = ['ABSENT', 'PRESENT', 'FAILED', 'LISTED', 'OFFERED', 'ZERO', 'INACTIVE', 'DUPLICATE'];
+  it('filters only exact-absent collection entries for unambiguous SKUs', async () => {
+    const skus = ['ABSENT', 'PRESENT', 'FAILED', 'LISTED', 'OFFERED', 'UNCOUNTED', 'INACTIVE', 'DUPLICATE'];
     const calls: string[] = [];
     const result = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
       shopifyVariants: [
         ...skus.map((sku, index) => variant({ sku, variantId: `gid://shopify/ProductVariant/${index + 10}` })),
         variant({ sku: 'DUPLICATE', variantId: 'gid://shopify/ProductVariant/99' }),
-      ].map((entry) => entry.sku === 'ZERO' ? { ...entry, available: 0 }
+      ].map((entry) => entry.sku === 'UNCOUNTED' ? { ...entry, available: null }
         : entry.sku === 'INACTIVE' ? { ...entry, productStatus: 'DRAFT' }
           : entry),
       ebayActiveListings: [active('200', 'LISTED')],
@@ -1258,8 +1258,52 @@ describe('strict live source parsers', () => {
 
     expect(calls.sort()).toEqual(['ABSENT', 'FAILED', 'PRESENT']);
     expect(result.map((entry) => entry.sku)).toEqual([
-      'PRESENT', 'FAILED', 'LISTED', 'OFFERED', 'ZERO', 'INACTIVE', 'DUPLICATE',
+      'PRESENT', 'FAILED', 'LISTED', 'OFFERED', 'UNCOUNTED', 'INACTIVE', 'DUPLICATE',
     ]);
+  });
+
+  it('drops sold-out warnings only when the exact item is absent, with no offer or active listing', async () => {
+    const variants = [
+      variant({ sku: 'SOLD-OUT-CAMERA', available: 0, productStatus: 'ARCHIVED' }),
+      variant({ sku: 'SOLD-OUT-BAG', available: 0, variantId: 'gid://shopify/ProductVariant/2' }),
+      variant({ sku: 'REAL-ITEM', available: 0, variantId: 'gid://shopify/ProductVariant/3' }),
+      variant({ sku: 'WITH-OFFER', available: 0, variantId: 'gid://shopify/ProductVariant/4' }),
+      variant({ sku: 'WITH-LISTING', available: 0, variantId: 'gid://shopify/ProductVariant/5' }),
+    ];
+    const items = variants.map((entry) => item(entry.sku));
+    const activeListings = [active('200', 'WITH-LISTING')];
+    const offers = [offer({ sku: 'WITH-OFFER', status: 'UNPUBLISHED', listingId: null, listingStatus: null })];
+    const exactRead = vi.fn(async (sku: string) => sku === 'REAL-ITEM');
+
+    expect(snapshot({ variants, items, active: activeListings, offers }).summary.attention).toBe(4);
+    const filtered = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
+      shopifyVariants: variants,
+      ebayActiveListings: activeListings,
+      inventoryItems: items,
+      ebayOffers: offers,
+    }, exactRead);
+    const refreshed = snapshot({ variants, items: filtered, active: activeListings, offers });
+
+    expect(exactRead.mock.calls.map(([sku]) => sku)).toEqual(['SOLD-OUT-CAMERA', 'SOLD-OUT-BAG', 'REAL-ITEM']);
+    expect(refreshed.rows.map((row) => row.shopify?.sku).sort()).toEqual(['REAL-ITEM', 'WITH-LISTING', 'WITH-OFFER']);
+    expect(refreshed.summary).toMatchObject({ attention: 2, active: 1, readyToList: 0 });
+  });
+
+  it('keeps sold-out inventory entries when multiple Shopify variants share the SKU', async () => {
+    const exactRead = vi.fn(async () => false);
+    const items = [item('SHARED-SKU')];
+    const filtered = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
+      shopifyVariants: [
+        variant({ sku: 'SHARED-SKU', available: 0, productStatus: 'ARCHIVED' }),
+        variant({ sku: 'SHARED-SKU', available: 0, variantId: 'gid://shopify/ProductVariant/2' }),
+      ],
+      ebayActiveListings: [],
+      inventoryItems: items,
+      ebayOffers: [],
+    }, exactRead);
+
+    expect(exactRead).not.toHaveBeenCalled();
+    expect(filtered).toEqual(items);
   });
 
   it('bounds exact collection-ghost probes to twenty with four in flight', async () => {
@@ -1269,8 +1313,9 @@ describe('strict live source parsers', () => {
     let inFlight = 0;
     let maximumInFlight = 0;
     const result = await LIVE_LISTING_CATALOG_SOURCE_TESTING.filterExactAbsentInventoryGhosts({
-      shopifyVariants: skus.map((sku, index) =>
-        variant({ sku, variantId: `gid://shopify/ProductVariant/${index + 100}` })),
+      shopifyVariants: skus.map((sku, index) => variant({
+        sku, variantId: `gid://shopify/ProductVariant/${index + 100}`, available: index === 0 ? 0 : 1,
+      })),
       ebayActiveListings: [],
       inventoryItems: skus.map((sku) => item(sku)),
       ebayOffers: [],
@@ -1287,7 +1332,7 @@ describe('strict live source parsers', () => {
     expect(maximumInFlight).toBe(
       LIVE_LISTING_CATALOG_SOURCE_TESTING.EXACT_INVENTORY_GHOST_PROBE_CONCURRENCY,
     );
-    expect(result.map((entry) => entry.sku)).toEqual(skus.slice(20));
+    expect(result.map((entry) => entry.sku)).toEqual([skus[0], ...skus.slice(21)]);
   });
 
   it('accepts exact Inventory 404 as absent and requires a matching SKU on success', async () => {

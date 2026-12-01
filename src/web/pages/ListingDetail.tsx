@@ -181,7 +181,7 @@ const ListingDetail: React.FC = () => {
         '/listing-recovery',
         { catalogId: id, sku: currentCatalog.shopify.sku },
       );
-      setToast('Leftover eBay data cleared — this item can publish again.');
+      setToast('Leftover eBay data cleared. Refreshing listing status…');
       for (let attempt = 0; attempt < 6; attempt += 1) {
         const refreshed = await workspace.refetch();
         const cleared = isListingWorkspaceResponse(refreshed.data, id)
@@ -499,7 +499,7 @@ const ListingDetail: React.FC = () => {
           </Text>
         </InlineStack>
 
-        {catalog.ebay.unpublishedArtifactCount > 0 && catalog.shopify && (
+        {catalog.audit.attentionReasons.includes('ebay_unpublished_artifact') && catalog.shopify && (
           <Banner
             tone="warning"
             title="Leftover eBay data is blocking this item"
@@ -510,10 +510,8 @@ const ListingDetail: React.FC = () => {
             }}
           >
             <Text as="p">
-              A previous publish attempt left unfinished draft data on eBay.
-              Until it is cleared, this item cannot be edited or published.
-              Clearing runs the same safe recovery the server performs
-              automatically — it never touches a live listing.
+              eBay inventory data needs to be checked before this item can be edited or published.
+              Automatic cleanup is available for leftovers linked to a failed publish attempt.
             </Text>
           </Banner>
         )}
