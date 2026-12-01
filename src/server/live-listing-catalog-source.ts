@@ -795,20 +795,29 @@ async function filterExactAbsentInventoryGhosts(
 ): Promise<CapturedEbayInventoryItem[]> {
   const activeListingSkus = new Set(input.ebayActiveListings.map((entry) => entry.sku));
   const offerSkus = new Set(input.ebayOffers.map((entry) => entry.sku));
-  const positiveActiveShopifySkuCounts = new Map<string, number>();
-  for (const entry of input.shopifyVariants) {
-    if (entry.productStatus !== 'ACTIVE' || entry.available === null || entry.available <= 0) continue;
-    positiveActiveShopifySkuCounts.set(
-      entry.sku,
-      (positiveActiveShopifySkuCounts.get(entry.sku) ?? 0) + 1,
-    );
+  const variantsBySku = new Map<string, CapturedShopifyVariant[]>();
+  for (const variant of input.shopifyVariants) {
+    const variants = variantsBySku.get(variant.sku);
+    if (variants) variants.push(variant);
+    else variantsBySku.set(variant.sku, [variant]);
   }
 
-  const candidates = input.inventoryItems.filter((entry) =>
-    positiveActiveShopifySkuCounts.get(entry.sku) === 1
-      && !activeListingSkus.has(entry.sku)
-      && !offerSkus.has(entry.sku))
-    .slice(0, EXACT_INVENTORY_GHOST_PROBE_LIMIT);
+  const inStock: CapturedEbayInventoryItem[] = [];
+  const soldOut: CapturedEbayInventoryItem[] = [];
+  for (const item of input.inventoryItems) {
+    if (activeListingSkus.has(item.sku) || offerSkus.has(item.sku)) continue;
+    const variants = variantsBySku.get(item.sku);
+    if (!variants) continue;
+    if (variants.length === 1 && variants[0]?.available === 0) {
+      soldOut.push(item);
+    } else if (variants.filter((variant) => variant.productStatus === 'ACTIVE'
+      && variant.available !== null && variant.available > 0).length === 1) {
+      inStock.push(item);
+    }
+  }
+  // Preserve the read budget for blocked publish candidates before checking
+  // sold-out rows, including products archived after a sale.
+  const candidates = [...inStock, ...soldOut].slice(0, EXACT_INVENTORY_GHOST_PROBE_LIMIT);
   if (candidates.length === 0) return [...input.inventoryItems];
 
   const absentSkus = new Set<string>();

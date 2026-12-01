@@ -370,7 +370,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
         const source = lookupUnresolvedCreate(sku);
         if (source === null) {
           res.status(404).json({
-            error: 'No unresolved eBay create found for this item — nothing to recover.',
+            error: 'No matching publish attempt is available for automatic cleanup. If the warning remains after the catalog refreshes, ask an operator to verify the inventory item and offers on eBay.',
             code: 'RECOVERY_NOTHING_UNRESOLVED',
           });
           return;
