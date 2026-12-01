@@ -578,7 +578,7 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 | Task area | Read | Code |
 | --- | --- | --- |
-| New teammate, access or fresh local setup | [Team onboarding](docs/TEAM_ONBOARDING.md), §12 | Root `AGENTS.md`, `.github/workflows/ci.yml` |
+| Maintainer takeover, Codex Cloud or local setup | [Cloud maintainer setup](docs/TEAM_ONBOARDING.md#codex-cloud-maintainer-setup), [access by assignment](docs/TEAM_ONBOARDING.md#additional-access-by-assignment), §12 | Root `AGENTS.md`, `.github/workflows/ci.yml` |
 | Full-replacement path / what is next overall | `docs/REPLACEMENT_ROADMAP.md` (phases, exit checks, order) | — |
 | Any provider write / activation step | `docs/ACTIVATION_RUNBOOK.md` (master operator sequence) | — |
 | Listing revise dispatch (both models) | `docs/LISTING_REVISE_DISPATCH.md` (incl. branded template section) | `src/listing-revise-admin/` |

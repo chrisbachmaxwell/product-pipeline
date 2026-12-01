@@ -1,6 +1,21 @@
 # Set up a ProductPipeline teammate
 
-A developer can read the brain, change the application, build it and run the CI tests with a GitHub account, their own Codex sign-in and a local clone. The brain travels with the source. No production credentials or copy of another person's computer are required for this workflow.
+A maintainer uses the shared GitHub repository and the brain on `main`. Choose the [Codex Cloud setup](#codex-cloud-maintainer-setup) to develop from a browser, or follow the local installation steps below. Both use the same source, tests and changelog.
+
+## Codex Cloud maintainer setup
+
+1. **Connect the shared repository.** Sign in to your own ChatGPT account. Choose **Work in → Cloud → Select environment → Create environment**. Connect the GitHub account with write access and select `chrisbachmaxwell/product-pipeline`. If your workspace manages environments centrally, select the published environment for this repository or ask its administrator to make one available. [OpenAI cloud environment setup](https://learn.chatgpt.com/docs/environments/cloud-environments#create-and-publish-an-environment)
+2. **Prepare the development tools.** Give the setup agent the prompt below. Review the test and build results and choose **Publish** to save the development environment for future tasks. GitHub merges to `main` release code to Railway.
+
+   > Use this repository’s lockfile and CI workflow. Select Node 20.19 or later within Node 20. Run `npm ci`, `npx tsc --noEmit`, `npx vitest run --exclude 'src/credential-admin/**'`, and `npm run build`. Report the actual results. Use fixture data and keep production credentials out of this setup.
+
+3. **Start a fresh task in the published environment.** Paste the prompt below. The repo's root `AGENTS.md` directs agents to the project brain. Record decisions other maintainers need in the same PR as the work. [Brain maintenance protocol](../PROJECT_BRAIN.md#12-agent-handoff-and-update-protocol)
+
+   > Read AGENTS.md, the latest dated handoff in PROJECT_BRAIN.md and the newest PROJECT.md changelog entries. Compare the checkout with the current GitHub main commit. Identify an open item, the evidence for it, and the next safe check. Keep this first task read-only.
+
+4. **Verify your operational access.** In a fresh cloud task with Browser Use, open the Used Camera Gear Shopify admin. If **Desktop → Take over** is available, enter your own login and MFA directly there, open **Apps → ProductPipeline → Issues**, then return control for a read-only diagnosis. Keep the authenticated session in your task. If these controls are unavailable, use your own browser for the observation and give the task a redacted summary. In eBay Seller Hub verify the delegated seller view. In Railway accept the project invitation and verify that you can see the production service and its deployment commit. Compare that commit with `buildCommit` on the public health endpoint. [Cloud browser controls](https://learn.chatgpt.com/docs/browser#use-the-cloud-browser-or-computer) · [ProductPipeline health](https://ebay-sync-app-production.up.railway.app/health)
+
+For routine work, start a task from current `main`, run the checks, and open a pull request to the same repository. Credentials used by the running application stay in the production service. Maintenance of those credentials follows the [activation runbook](ACTIVATION_RUNBOOK.md) and the [Shopify rotation runbook](SHOPIFY_CREDENTIAL_ROTATION.md).
 
 ## 1. Owner — choose how they will contribute
 
