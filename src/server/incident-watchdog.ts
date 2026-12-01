@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { info, warn } from '../utils/logger.js';
 import { sendIncidentEmail } from './incident-email.js';
+import { MAX_LIVE_LISTING_SNAPSHOT_AGE_MS } from './live-listing-catalog.js';
 import { getPublishAllStatus, OPERATOR_DATA_SKIP_REASONS } from './publish-all.js';
 import { lastOrderImportFailure } from './order-import-trigger.js';
 import {
@@ -84,7 +85,7 @@ function oversellGuardDetail(row: SnapshotRow): string {
   return ' The catalog classifies this row \'active\', so the sweep selected it: '
     + 'look for this SKU\'s skip code in the "[Inventory Alignment]" summary log line.';
 }
-type Snapshot = { observedAtUtc: string; rows: readonly SnapshotRow[] };
+type Snapshot = { observedAtUtc: string; rows: readonly SnapshotRow[]; refreshFailed?: boolean };
 
 export type WatchdogDependencies = Readonly<{
   getSnapshot?: () => Promise<Snapshot>;
@@ -165,6 +166,9 @@ export function evaluateIncidentCandidates(input: {
 }): Array<Pick<Incident, 'id' | 'severity' | 'code' | 'sku' | 'title' | 'detail' | 'operatorOnly'>> {
   const candidates: Array<Pick<Incident, 'id' | 'severity' | 'code' | 'sku' | 'title' | 'detail' | 'operatorOnly'>> = [];
   const { snapshot, signals, nowMs } = input;
+  const snapshotAgeMs = nowMs - Date.parse(snapshot.observedAtUtc);
+  const freshCatalog = snapshot.refreshFailed !== true
+    && snapshotAgeMs >= 0 && snapshotAgeMs <= MAX_LIVE_LISTING_SNAPSHOT_AGE_MS;
 
   const stuckOrder = signals?.oldestUnresolvedOrder ?? null;
   if (stuckOrder !== null) {
@@ -263,8 +267,11 @@ export function evaluateIncidentCandidates(input: {
     // orphaned ledger job is bookkeeping, not an incident (L83: the
     // Hektor sold before its stale job could close; the close ceremony
     // itself requires a capture row that no longer exists).
-    const rowExists = snapshot.rows.some((row) => row.shopify?.sku === create.sku);
-    if (rowExists && Number.isFinite(ageMs) && ageMs > UNRESOLVED_CREATE_AGE_MS) {
+    // A fresh sold_out classification proves an inactive eBay listing whose
+    // offer is retained for restock. Keep warning on any other matching row.
+    const needsReview = snapshot.rows.some((row) => row.shopify?.sku === create.sku
+      && !(freshCatalog && row.lifecycleStatus === 'sold_out'));
+    if (needsReview && Number.isFinite(ageMs) && ageMs > UNRESOLVED_CREATE_AGE_MS) {
       candidates.push({
         id: `UNRESOLVED_CREATE_AGING:${create.sku}`,
         severity: 'warning',
@@ -336,7 +343,6 @@ export function evaluateIncidentCandidates(input: {
     }
   }
 
-  const snapshotAgeMs = nowMs - Date.parse(snapshot.observedAtUtc);
   if (Number.isFinite(snapshotAgeMs) && snapshotAgeMs > SNAPSHOT_STALE_MS) {
     candidates.push({
       id: 'SNAPSHOT_STALE',
@@ -622,8 +628,12 @@ export async function runWatchdogOnce(dependencies: WatchdogDependencies = {}): 
   const now = dependencies.now ?? Date.now;
   const stateFile = dependencies.stateFile ?? STATE_FILE;
   const getSnapshot = dependencies.getSnapshot
-    ?? (async () => (await import('./live-listing-catalog-source.js'))
-      .getLiveListingCatalogSnapshot() as Promise<Snapshot>);
+    ?? (async () => {
+      const { getLiveListingCatalogSnapshot, hasUnresolvedLiveListingRefreshFailure } =
+        await import('./live-listing-catalog-source.js');
+      const snapshot = await getLiveListingCatalogSnapshot();
+      return { ...snapshot, refreshFailed: hasUnresolvedLiveListingRefreshFailure(getLiveListingCatalogSnapshot.status()) };
+    });
   const getLedgerSignals = dependencies.getLedgerSignals
     ?? ((sinceUtc: string) => readIncidentLedgerSignalsFromArgv(
       parseArgvEnv('PUBLISH_RECONCILE_ARGV') ?? parseArgvEnv('INVENTORY_SWEEP_ARGV'), sinceUtc));
@@ -635,9 +645,9 @@ export async function runWatchdogOnce(dependencies: WatchdogDependencies = {}): 
   const notify = dependencies.notify ?? defaultNotify;
   const learningsContext = dependencies.learningsContext ?? defaultLearningsContext;
 
+  const snapshot = await getSnapshot();
   const nowMs = now();
   const nowUtc = new Date(nowMs).toISOString();
-  const snapshot = await getSnapshot();
   const signals = getLedgerSignals(new Date(nowMs - LEDGER_WINDOW_MS).toISOString());
   const candidates = evaluateIncidentCandidates({
     snapshot, signals, nowMs, providerRejections: dependencies.getProviderRejections?.(),
