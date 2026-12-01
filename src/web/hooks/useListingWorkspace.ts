@@ -309,7 +309,7 @@ const ebayDetail = (value: unknown): value is EbayListingDetail => {
 const catalogItem = (value: unknown): value is AuthoritativeListingItem => {
   if (!record(value) || typeof value.id !== 'string' || !record(value.ebay)
     || typeof value.ebay.sku !== 'string'
-    || !['active', 'not_listed', 'attention', 'unknown'].includes(String(value.lifecycleStatus))
+    || !['active', 'not_listed', 'sold_out', 'attention', 'unknown'].includes(String(value.lifecycleStatus))
     || value.ebay.state !== value.lifecycleStatus || !stringOrNull(value.ebay.listingId)
     || !stringOrNull(value.ebay.offerId) || !stringOrNull(value.ebay.url)
     || !nonnegativeIntegerOrNull(value.ebay.activeMatchCount)

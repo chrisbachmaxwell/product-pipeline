@@ -413,6 +413,8 @@ const ListingDetail: React.FC = () => {
     ? 'Current listing state is unavailable.'
     : catalog.lifecycleStatus === 'attention'
       ? 'Resolve listing issues before editing.'
+      : catalog.lifecycleStatus === 'sold_out'
+        ? 'Listing edits become available after restock and relisting.'
       : catalog.shopify === null
         ? 'Map this listing to Shopify before editing.'
         : catalog.shopify.sku.trim() === ''
@@ -513,6 +515,11 @@ const ListingDetail: React.FC = () => {
               eBay inventory data needs to be checked before this item can be edited or published.
               Automatic cleanup is available for leftovers linked to a failed publish attempt.
             </Text>
+          </Banner>
+        )}
+        {catalog.lifecycleStatus === 'sold_out' && (
+          <Banner tone="info" title="eBay retained the offer after sell-out">
+            <Text as="p">Shopify has no stock and the eBay listing is inactive. The offer is available for relisting when stock returns.</Text>
           </Banner>
         )}
 

@@ -175,7 +175,7 @@ router.get('/api/monitoring/digest', async (_req: Request, res: Response) => {
 router.get('/api/authoritative-listings', async (req: Request, res: Response) => {
   const rawStatus = String(req.query.status ?? '').trim().toLowerCase();
   const allowedStatuses = new Set<LiveListingStatus>([
-    'attention', 'not_listed', 'active', 'unknown',
+    'attention', 'not_listed', 'sold_out', 'active', 'unknown',
   ]);
   if (rawStatus && !allowedStatuses.has(rawStatus as LiveListingStatus)) {
     res.status(400).json({ error: 'Invalid listing status filter' });
