@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Codex Cloud setup for the incoming maintainer
+
+Added the [cloud handoff](docs/TEAM_ONBOARDING.md#codex-cloud-maintainer-setup) for the shared repository. It includes the CI setup prompt, the first read-only task, and named-account checks for Shopify, Seller Hub and Railway. The brain’s task router points maintainers to these steps.
+
 ### 2026-12-01: Started the eBay catalog and available-stock API migration
 
 Added the [dated migration plan](docs/EBAY_API_MIGRATION.md) and an isolated Sandbox catalog comparison and stock preview. It compares seller-pinned, paginated GraphQL active listing identities and available quantities with an independent reference. A matching Trading single-SKU fixed-price target can yield one positive-quantity mutation preview. The reader never sends a mutation. The fixtures cover partially sold inventory, the 501st listing, partial reads, stock discrepancies, model selection, sell-out and ambiguous targets. Sandbox provider parity and a stock canary are pending.
