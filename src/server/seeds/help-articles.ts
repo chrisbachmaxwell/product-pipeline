@@ -222,6 +222,12 @@ It does not contact Shopify, eBay, Marketplace Connect, or Lightspeed. It cannot
 The operator first saves and reviews an exact draft revision, including canonical item-specifics JSON required by the selected eBay category, then runs a read-only preflight. For Used Camera Gear's branded description, preflight, dispatch, and any later reconcile must all include \`--description-template ucg-branded-v2\`; the rendered HTML is bound into the approved manifest digest and verified against eBay's raw HTML after publishing. Each dispatch requires the exact catalog row, SKU, revision digest, preflight manifest digest, and ceremony-state database path. Nothing runs automatically on deploy, and unsupported templates or changed targets fail closed. See \`docs/LISTING_LIFECYCLE_DISPATCH.md\` for the operator commands and recovery rules.`,
   },
   {
+    question: 'Which fulfillment policy does a new eBay listing use?',
+    category: 'eBay',
+    sort_order: 2,
+    answer: `ProductPipeline selects the fulfillment policy from the Shopify price it sends to eBay. A price of $100 USD or less uses policy \`297085894011\`. A price over $100 USD uses policy \`300881104011\`. This applies to both Publish and Publish All.`,
+  },
+  {
     question: 'How do I use the branded template when creating an eBay listing?',
     category: 'eBay',
     sort_order: 2,

@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Select the fulfillment policy by eBay listing price
+
+New eBay listings priced at $100 USD or less use fulfillment policy `297085894011`. Prices above $100 use `300881104011`. Preflight and dispatch bind the selected policy to the exact Shopify price in the publish manifest. Reconciliation still verifies older jobs against their original approval digest.
+
 ### 2026-12-01: Clear aging publish warnings for verified retained offers
 
 The watchdog now clears aging publish warnings when a fresh catalog confirms the exact SKU has a retained sold-out eBay offer. The publish attempt stays in the audit ledger. Warnings remain available for genuine drafts, stale catalog observations, and items that need review after restock.

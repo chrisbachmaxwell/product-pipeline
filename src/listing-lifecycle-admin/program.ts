@@ -50,6 +50,7 @@ import {
   buildListingCreatePayloads,
   classifyCreateOutcome,
   classifyEndOutcome,
+  deriveLegacyListingCreateManifest,
   deriveListingCreateManifest,
   deriveListingEndManifest,
   ListingLifecycleManifestError,
@@ -303,6 +304,15 @@ function loadLatestRevision(
   return revision as ListingRevision;
 }
 
+function createManifestWithTemplate(
+  derived: DerivedListingCreateManifest,
+  revision: ListingRevision,
+  templateVersion?: string,
+): DerivedListingCreateManifest {
+  if (templateVersion === undefined) return derived;
+  return applyListingCreateDescriptionTemplate({ derived, revision, templateVersion });
+}
+
 async function deriveCreateTarget(
   dependencies: ResolvedDependencies,
   options: CreateTargetOptions,
@@ -324,21 +334,14 @@ async function deriveCreateTarget(
   const revision = loadLatestRevision(
     dependencies, basis.identity.shopifyVariantGid, options.revisionDigest,
   );
-  let derived = deriveListingCreateManifest(revision);
+  const baseManifest = deriveListingCreateManifest(revision);
   assertFreshBasisMatchesCreateRevision({ revision, freshBasis: basis });
-  let descriptionTemplate: DerivedCreateTarget['descriptionTemplate'] = null;
-  if (options.descriptionTemplate !== undefined) {
-    const templated = applyListingCreateDescriptionTemplate({
-      derived,
-      revision,
-      templateVersion: options.descriptionTemplate,
-    });
-    derived = { manifest: templated.manifest, manifestDigest: templated.manifestDigest };
-    descriptionTemplate = {
+  const derived = createManifestWithTemplate(baseManifest, revision, options.descriptionTemplate);
+  const descriptionTemplate: DerivedCreateTarget['descriptionTemplate'] =
+    options.descriptionTemplate === undefined ? null : {
       templateVersion: LISTING_DESCRIPTION_TEMPLATE_VERSION,
-      applied: templated.descriptionTemplateApplied,
+      applied: true,
     };
-  }
   // Bounded local pre-publish validation (L30): every documented publish
   // prerequisite that can be proven locally is proven here — at preflight and
   // again at dispatch, on the final template-applied manifest — before any
@@ -1037,12 +1040,29 @@ export function buildListingLifecycleAdminProgram(
         });
         const clock = createMonotonicClock(now);
         try {
+          const sourceIdentity = sourceVariantIdentity(target.basis.identity.shopifyVariantGid);
+          const targetIdentity = createTargetIdentity(target.basis.identity.rawSku);
+          // Changing the policy must not allow replay of the same previously
+          // dispatched revision under a different manifest digest.
+          if (target.revision.fields.some((field) => field.field === 'fulfillment_policy' && field.proposedValue)) {
+            const legacy = createManifestWithTemplate(
+              deriveLegacyListingCreateManifest(target.revision), target.revision, options.descriptionTemplate,
+            );
+            const oldIntentKey = deriveIdempotencyKey({
+              scopeKey: deriveScopeKey(MIGRATION_SCOPE),
+              action: 'create_ebay_listing',
+              sourceIdentityKey: deriveExternalIdentityKey(sourceIdentity),
+              targetIdentityKey: deriveExternalIdentityKey(targetIdentity),
+              desiredStateDigest: legacy.manifestDigest,
+            });
+            if (store.getIntent(oldIntentKey) !== null) deny('CREATE_INTENT_ALREADY_RECORDED');
+          }
           const ceremony = reserveLifecycleJob({
             store,
             responsibility: 'listingCreate',
             action: 'create_ebay_listing',
-            sourceIdentity: sourceVariantIdentity(target.basis.identity.shopifyVariantGid),
-            targetIdentity: createTargetIdentity(target.basis.identity.rawSku),
+            sourceIdentity,
+            targetIdentity,
             manifestDigest: target.derived.manifestDigest,
             replayDeniedCode: 'CREATE_INTENT_ALREADY_RECORDED',
             ownershipMissingCode: 'CREATE_OWNERSHIP_NOT_ESTABLISHED',
@@ -1432,17 +1452,27 @@ export function buildListingLifecycleAdminProgram(
             const revision = loadLatestRevision(
               targetDependencies, variantGid, options.revisionDigest as string,
             );
-            let derived = deriveListingCreateManifest(revision);
+            const job = store.getJobStatus(options.jobId);
+            if (job?.responsibility !== 'listingCreate') return deny('CREATE_INTENT_NOT_FOUND');
+            let derived: DerivedListingCreateManifest | null = null;
+            for (const derive of [deriveListingCreateManifest, deriveLegacyListingCreateManifest]) {
+              let candidate: DerivedListingCreateManifest;
+              try {
+                candidate = createManifestWithTemplate(derive(revision), revision, options.descriptionTemplate);
+              } catch (error) {
+                if (error instanceof ListingLifecycleManifestError) continue;
+                throw error;
+              }
+              if (candidate.manifestDigest === job.approvalEvidenceDigest) {
+                derived = candidate;
+                break;
+              }
+            }
+            if (derived === null) return deny('CREATE_INTENT_NOT_FOUND');
             if (options.descriptionTemplate !== undefined) {
-              const templated = applyListingCreateDescriptionTemplate({
-                derived,
-                revision,
-                templateVersion: options.descriptionTemplate,
-              });
-              derived = { manifest: templated.manifest, manifestDigest: templated.manifestDigest };
               descriptionTemplate = {
                 templateVersion: LISTING_DESCRIPTION_TEMPLATE_VERSION,
-                applied: templated.descriptionTemplateApplied,
+                applied: true,
               };
             }
             responsibility = 'listingCreate';
@@ -1456,12 +1486,13 @@ export function buildListingLifecycleAdminProgram(
               targetIdentityKey,
               desiredStateDigest: manifestDigest,
             });
-            if (store.getIntent(intentKey) === null) deny('CREATE_INTENT_NOT_FOUND');
+            if (intentKey !== job.intentKey || store.getIntent(intentKey) === null) deny('CREATE_INTENT_NOT_FOUND');
+            const expectedDescriptionHtml = derived.manifest.proposed.description;
             classify = (workspace) => classifyCreateOutcome({
               workspace,
               sku: options.sku,
               expectedListingId: null,
-              expectedDescriptionHtml: derived.manifest.proposed.description,
+              expectedDescriptionHtml,
             });
           } else {
             if (typeof options.listingId !== 'string'

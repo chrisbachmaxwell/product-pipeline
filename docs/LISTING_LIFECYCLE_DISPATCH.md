@@ -94,7 +94,9 @@ workspace row.
    `CREATE_TARGET_ALREADY_LISTED`. The manifest derives from the revision
    alone — every proposed field value, the mapped condition enum, reviewed
    item specifics, fixed `GTC` duration, and the
-   Shopify-sourced initial price/quantity — and any Shopify or eBay drift
+   Shopify-sourced initial price/quantity. For new eBay listings, the manifest
+   sets fulfillment policy `297085894011` through $100 USD and `300881104011`
+   above $100 USD, using the same price it sends to eBay. Any Shopify or eBay drift
    since the draft was saved denies as `CREATE_BASE_STALE` (reopen and
    re-save the draft). It prints the manifest summary and the
    **manifest digest**. `--description-template ucg-branded-v2` is the only
