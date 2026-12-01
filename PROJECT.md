@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Bind failed-publish recovery to the observed unpublished offer
+
+The catalog now surfaces the exact offer ID when it observes one unambiguous unpublished draft with no prior listing. Recovery can verify that ID against the failed publish and checks the exact eBay offer for a prior listing before deleting it. When the recovery ceremony reports both jobs closed, the app uses that result immediately.
+
 ### 2026-12-01: Keep retained sold-out eBay offers out of listing review
 
 The signed-in catalog reported unpublished Inventory offers with ended and out-of-stock listing states on sold-out products. ProductPipeline now shows a sold-out state for an unambiguous zero-stock SKU with a single Inventory item, a single unpublished offer bound to a historical listing, and no live listing. It preserves the offer for restock. A newly unpublished offer with no historical listing, unknown stock, conflicting identity, or a stocked product still needs review.

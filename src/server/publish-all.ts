@@ -684,6 +684,7 @@ export function startPublishAllRun(
         && (typeof observedOfferId !== 'string' || !/^[0-9]{1,19}$/.test(observedOfferId))) return;
       const recoveryValues = { ...values, offerId: observedOfferId ?? 'none' };
       const recovered = await runStep(substituteArgv(recoverArgv, recoveryValues));
+      if (recovered.json?.status === 'recovered-and-reconciled') return;
       const recoveryJobId = recovered.json?.recoveryJobId;
       const recoveryAttemptId = recovered.json?.recoveryAttemptId;
       if (typeof recoveryJobId !== 'string' || !SAFE_ID.test(recoveryJobId)
@@ -738,6 +739,10 @@ export function startPublishAllRun(
       if (reconciled.json?.unresolvedCode !== 'CREATE_OFFER_UNPUBLISHED') return;
       await sleep(10_000);
       const recovered = await runStep(substituteArgv(recoverArgv, { ...values, offerId }));
+      if (recovered.json?.status === 'recovered-and-reconciled') {
+        info(`[Publish All] recovered leftover eBay data for ${sku}`);
+        return;
+      }
       const recoveryJobId = recovered.json?.recoveryJobId;
       const recoveryAttemptId = recovered.json?.recoveryAttemptId;
       if (typeof recoveryJobId !== 'string' || !SAFE_ID.test(recoveryJobId)

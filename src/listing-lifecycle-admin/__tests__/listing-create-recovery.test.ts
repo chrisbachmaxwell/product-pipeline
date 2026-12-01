@@ -220,6 +220,7 @@ type World = {
   useProductionCaptureShape: (on: boolean) => void;
   setOfferStatus: (status: RecoveredOfferStatus | 'absent') => void;
   setOfferSku: (sku: string) => void;
+  setOfferListingId: (listingId: string) => void;
   failDeleteOffer: (fail: boolean) => void;
   failDeleteItem: (fail: boolean) => void;
   holdWorkspaceOnRemoval: (hold: boolean) => void;
@@ -290,6 +291,7 @@ async function createWorld(): Promise<World> {
   const recoverCalls: string[] = [];
   let offerStatus: RecoveredOfferStatus | 'absent' = 'UNPUBLISHED';
   let offerSku = SKU;
+  let offerListingId: string | null = null;
   let itemPresent = true;
   let deleteOfferFails = false;
   let deleteItemFails = false;
@@ -299,7 +301,7 @@ async function createWorld(): Promise<World> {
       recoverCalls.push(`getOffer:${offerId}`);
       return offerStatus === 'absent'
         ? Object.freeze({ found: false, sku: null, status: null, listingId: null })
-        : Object.freeze({ found: true, sku: offerSku, status: offerStatus, listingId: null });
+        : Object.freeze({ found: true, sku: offerSku, status: offerStatus, listingId: offerListingId });
     },
     countOffersForSku: async (sku) => {
       recoverCalls.push(`countOffersForSku:${sku}`);
@@ -353,6 +355,7 @@ async function createWorld(): Promise<World> {
     useProductionCaptureShape: (on) => { productionCaptureShape = on; },
     setOfferStatus: (status) => { offerStatus = status; },
     setOfferSku: (sku) => { offerSku = sku; },
+    setOfferListingId: (listingId: string) => { offerListingId = listingId; },
     failDeleteOffer: (fail) => { deleteOfferFails = fail; },
     failDeleteItem: (fail) => { deleteItemFails = fail; },
     holdWorkspaceOnRemoval: (hold) => { holdWorkspace = hold; },
@@ -458,6 +461,15 @@ function jobState(world: World, jobId: string): string {
 }
 
 describe('listing-lifecycle operator CLI — recover-create', () => {
+  it('preserves an offer when the exact eBay read shows listing history', async () => {
+    const world = await createWorld();
+    const source = await dispatchUnpublishedCreate(world);
+    world.setOfferListingId('147000000001');
+    await world.run(recoverArguments(world, source));
+    expect(lastJson(world.stderr)).toMatchObject({ code: 'RECOVER_OFFER_HAS_LISTING_HISTORY' });
+    expect(world.recoverCalls).toEqual([`getOffer:${OFFER_ID}`]);
+  });
+
   it('removes the exact residue and truthfully resolves both jobs end to end', async () => {
     const world = await createWorld();
     const source = await dispatchUnpublishedCreate(world);

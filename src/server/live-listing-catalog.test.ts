@@ -141,6 +141,14 @@ describe('live listing catalog truth reducer', () => {
     });
   });
 
+  it('binds only one exact new unpublished offer without previous listing history', () => {
+    const draft = offer({ offerId: '267000000011', status: 'UNPUBLISHED', listingId: null, listingStatus: null });
+    const variants = [variant({ available: 0, productStatus: 'ARCHIVED' })];
+    expect(snapshot({ variants, offers: [draft] }).rows[0]?.ebay.offerId).toBe(draft.offerId);
+    expect(snapshot({ variants, offers: [{ ...draft, listingId: '100' }] }).rows[0]?.ebay.offerId).toBeNull();
+    expect(snapshot({ variants, offers: [draft, { ...draft, offerId: '267000000012' }] }).rows[0]?.ebay.offerId).toBeNull();
+  });
+
   it.each(['ENDED', 'OUT_OF_STOCK'])('recognizes a sold-out SKU with a retained %s offer without clearing its inventory data', (listingStatus) => {
     const offers = [offer({ status: 'UNPUBLISHED', listingStatus })];
     const items = [item()];

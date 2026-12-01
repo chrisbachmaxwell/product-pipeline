@@ -229,6 +229,21 @@ describe('listing publish route', () => {
     expect(h.sleeps).toEqual([30_000]);
   });
 
+  it('reports a completed recovery without trying to reconcile its already resolved jobs', async () => {
+    const h = harness({
+      kind: 'shopify_session',
+      unresolvedCreate: UNRESOLVED_CREATE,
+      reconcileJson: { status: 'unresolved', unresolvedCode: 'CREATE_OFFER_UNPUBLISHED', offerId: '267000000011' },
+      recoverJson: { status: 'recovered-and-reconciled' },
+    });
+    const response = await post(h.app, '/api/listing-recovery',
+      { catalogId: CATALOG_ID, sku: '2882A001-U002' });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ status: 'removed' });
+    expect(h.calls.map((call) => call[1])).toEqual(['reconcile', 'recover-create']);
+    expect(h.sleeps).toEqual([]);
+  });
+
   it('recovery retry selects the ceremony item-only mode when no offer id is observed', async () => {
     const h = harness({
       kind: 'shopify_session',

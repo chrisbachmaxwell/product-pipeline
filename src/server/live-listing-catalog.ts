@@ -488,6 +488,10 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     // Require the historical listing identity and explicit provider status;
     // a new, unpublished offer from a failed create can lack both.
     const storedOffer = offers.length === 1 ? offers[0] : undefined;
+    const unpublishedDraftOfferId = reasons.size === 0 && activeMatches.length === 0
+      && storedOffer?.status === 'UNPUBLISHED' && storedOffer.listingId === null
+      && storedOffer.listingStatus === null && /^[0-9]{1,19}$/u.test(storedOffer.offerId)
+      ? storedOffer.offerId : null;
     const retainedSoldOutOffer = soldOut && reasons.size === 0 && activeMatches.length === 0
       && inventoryItems.length === 1 && storedOffer?.status === 'UNPUBLISHED'
       && (storedOffer.listingStatus === 'ENDED' || storedOffer.listingStatus === 'OUT_OF_STOCK')
@@ -596,7 +600,7 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
         sku: variant.sku,
         state: lifecycleStatus,
         listingId: activeListing?.listingId ?? null,
-        offerId: matchingOffer?.offerId ?? null,
+        offerId: matchingOffer?.offerId ?? unpublishedDraftOfferId,
         url: activeListing ? `https://www.ebay.com/itm/${activeListing.listingId}` : null,
         activeMatchCount: activeMatches.length,
         inventoryItemCount: inventoryItems.length,

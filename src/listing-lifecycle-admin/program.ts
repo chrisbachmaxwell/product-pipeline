@@ -1636,14 +1636,10 @@ export function buildListingLifecycleAdminProgram(
         // The current fresh capture must still show the recorded residue: an
         // unpublished artifact bound to exactly this SKU.
         //
-        // L40: the capture proves residue PRESENCE only, never the offer id.
-        // `catalog.ebay.offerId` is populated solely from `matchingOffer`,
-        // which `live-listing-catalog.ts` computes only when an active
-        // published listing exists; an unpublished offer has no active
-        // listing, so that field is structurally `null` for exactly the
-        // residue class this ceremony exists to remove. Requiring it to equal
-        // the operator's offer id made the ceremony unsatisfiable in
-        // Production. The offer id's authority is unchanged and stays doubly
+        // Older captures could establish the presence of residue while
+        // leaving the offer ID unset. The current catalog may surface one
+        // exact unpublished offer with no listing history. In either case
+        // the offer ID's authority stays doubly
         // enforced below: `verifyRecoverySourceBindings` →
         // `requireRecordedUnpublishedOffer` re-derives the store's recorded
         // `CREATE_OFFER_UNPUBLISHED` result digest and denies unless it binds
@@ -1713,6 +1709,7 @@ export function buildListingLifecycleAdminProgram(
             if (offerState.sku !== options.sku) deny('RECOVER_OFFER_SKU_MISMATCH');
             if (offerState.status === 'PUBLISHED') deny('RECOVER_OFFER_PUBLISHED');
             if (offerState.status !== 'UNPUBLISHED') deny('RECOVER_OFFER_STATE_MISMATCH');
+            if (offerState.listingId !== null) deny('RECOVER_OFFER_HAS_LISTING_HISTORY');
           }
 
           const ceremony = reserveLifecycleJob({
