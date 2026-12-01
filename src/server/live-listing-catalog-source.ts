@@ -1104,16 +1104,33 @@ async function captureMerchantLocationKeys(accessToken: string): Promise<readonl
   return Object.freeze(keys);
 }
 
+function tradingMissedActiveOffers(
+  activeListingCount: number,
+  offers: readonly CapturedEbayOffer[],
+): boolean {
+  return activeListingCount === 0 && offers.some((offer) =>
+    offer.status === 'PUBLISHED' && offer.listingStatus === 'ACTIVE'
+    && offer.listingId !== null && /^[0-9]{1,19}$/u.test(offer.listingId));
+}
+
 export async function captureLiveListingCatalog(): Promise<LiveListingCatalogSnapshot> {
   const auth = await catalogPhase('AUTH_READ_FAILED', readRuntimeAuthMaterial);
   const accessToken = await catalogPhase('TOKEN_REFRESH_FAILED', runtimeEbayToken);
-  const [shopify, trading, inventory, merchantLocationKeys] = await Promise.all([
+  const [shopify, initialTrading, inventory, merchantLocationKeys] = await Promise.all([
     catalogPhase('SHOPIFY_CAPTURE_FAILED', () => captureShopify(auth.shopifyAccessToken)),
     catalogPhase('TRADING_CAPTURE_FAILED', () => captureTrading(accessToken)),
     catalogPhase('INVENTORY_CAPTURE_FAILED', () => captureInventory(accessToken)),
     // Best-effort: an empty list only degrades the location auto-default.
     captureMerchantLocationKeys(accessToken).catch(() => Object.freeze([] as string[])),
   ]);
+  // A successful Trading response can still omit the entire active list.
+  // Inventory offers with a concrete active listing contradict that result.
+  const trading = tradingMissedActiveOffers(initialTrading.activeListingCount, inventory.offers)
+    ? await catalogPhase('TRADING_CAPTURE_FAILED', async () => {
+      const retried = await captureTrading(accessToken);
+      if (tradingMissedActiveOffers(retried.activeListingCount, inventory.offers)) return deny();
+      return retried;
+    }) : initialTrading;
   const inventoryItems = await filterExactAbsentInventoryGhosts({
     shopifyVariants: shopify.variants,
     ebayActiveListings: trading.listings,
@@ -1297,6 +1314,7 @@ export const LIVE_LISTING_CATALOG_SOURCE_TESTING = Object.freeze({
   captureShopify,
   tradingCall,
   captureTrading,
+  tradingMissedActiveOffers,
   captureInventory,
   exactInventoryItemExists,
   readAbsentInventoryItems,

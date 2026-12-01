@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: Refuse an empty eBay active catalog contradicted by Inventory
+
+During verification, eBay Trading briefly returned zero active listings while Inventory still reported published active offers. Shopify displayed 148 reviews and 44 ready-to-list products from that snapshot. ProductPipeline now retries the Trading read once if Inventory provides a concrete active listing. If the retry gives the same contradiction, the catalog reports a failed refresh and blocks publishing from that observation.
+
 ### 2026-12-01: Bind failed-publish recovery to the observed unpublished offer
 
 The catalog now surfaces the exact offer ID when it observes one unambiguous unpublished draft with no prior listing. Recovery can verify that ID against the failed publish and checks the exact eBay offer for a prior listing before deleting it. When the recovery ceremony reports both jobs closed, the app uses that result immediately. A published offer also qualifies as retained when eBay explicitly reports it out of stock, Shopify has no stock, and neither the SKU nor its listing ID is present in eBay’s active listings.
