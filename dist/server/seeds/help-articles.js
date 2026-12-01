@@ -464,6 +464,12 @@ Before any dispatch, Marketplace Connect fulfillment behavior must be recorded o
 The dispatch creates at most one eBay shipping fulfillment and immediately reconciles it. Tracking values are not printed or stored as raw migration-state data. The app server, webhooks, schedulers, and workers cannot invoke this ceremony. See \`docs/FULFILLMENT_TRACKING_DISPATCH.md\` for the operator steps.`,
     },
     {
+        question: 'How do I rehearse the eBay catalog and stock API migration?',
+        category: 'eBay',
+        sort_order: 50,
+        answer: `A developer can run the migration rehearsal from the ProductPipeline repository. Prepare a private Sandbox reference containing the seller ID, active listing IDs, exact SKUs, listing management model and available stock. Run the replay command against saved responses, or the Sandbox command with a short-lived read token supplied on stdin. Review differences by listing ID and SKU. For a supported listing, the tool prints a quantity-only preview. Production stock changes use the existing approved workflow. See docs/EBAY_API_MIGRATION.md for commands, an input example and the rollout plan.`,
+    },
+    {
         question: 'How do I read the operational daily digest?',
         category: 'Settings',
         sort_order: 8,

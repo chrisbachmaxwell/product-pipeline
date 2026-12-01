@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-11-30. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-01. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-01: Started the eBay catalog and available-stock API migration
+
+Added the [dated migration plan](docs/EBAY_API_MIGRATION.md) and an isolated Sandbox catalog comparison and stock preview. It compares seller-pinned, paginated GraphQL active listing identities and available quantities with an independent reference. A matching Trading single-SKU fixed-price target can yield one positive-quantity mutation preview. The reader never sends a mutation. The fixtures cover partially sold inventory, the 501st listing, partial reads, stock discrepancies, model selection, sell-out and ambiguous targets. Sandbox provider parity and a stock canary are pending.
 
 ### 2026-11-30: Send Shopify available stock in Trading quantity revisions
 
