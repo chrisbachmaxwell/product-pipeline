@@ -209,12 +209,14 @@ function assertExactTarget(basis: ListingDraftBasis, options: ExactTargetOptions
 async function deriveExactTarget(
   readWorkspace: (catalogId: string) => Promise<ListingWorkspaceDto>,
   options: ExactTargetOptions,
+  /** `align-sweep --end-at-zero` only: a live listing reading 0 is END drift (L138). */
+  sellOutEnd = false,
 ): Promise<DerivedTarget> {
   const field = exactField(options.field);
   const workspaceDto = await readWorkspace(options.catalogId);
   const basis = deriveListingDraftBasis(workspaceDto);
   assertExactTarget(basis, options);
-  const derived = deriveAlignmentManifest({ basis, field });
+  const derived = deriveAlignmentManifest({ basis, field, sellOutEnd });
   return { basis, field, derived };
 }
 
@@ -1277,6 +1279,12 @@ export function buildPriceInventoryAdminProgram(
           const remembered = beliefs?.all() ?? new Map();
           const candidates = options.suspectedOnly
             ? active.filter((row) => {
+              // Incident #266 (L138): a sold-out row that is still live is
+              // always worth a read under --end-at-zero. A belief of 0 only
+              // says eBay's quantity READ 0, which does not make the listing
+              // ended (L64), so it must never gate the END away.
+              if (options.endAtZero && typeof row.shopify?.available === 'number'
+                && row.shopify.available <= 0) return true;
               const belief = remembered.get(row.ebay.sku as string);
               if (!belief) return true; // never observed — must look
               if (belief.listingId !== row.ebay.listingId) return true; // relisted
@@ -1302,7 +1310,9 @@ export function buildPriceInventoryAdminProgram(
             };
             let target: Awaited<ReturnType<typeof deriveExactTarget>>;
             try {
-              target = await deriveExactTarget(readWorkspace, targetOptions);
+              target = await deriveExactTarget(
+                readWorkspace, targetOptions, options.endAtZero === true,
+              );
             } catch (error) {
               // PLAN_NO_DRIFT is the overwhelmingly common case and is not a
               // failure: delta-only means an aligned listing is simply skipped.

@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-01: End sold-out listings whose eBay quantity already reads 0 (incident #266, L138)
+
+`9781681987712-U515` was sold out in Shopify, but eBay listing `147658490728` stayed live. The `--end-at-zero` sweep compared eBay's quantity read (`0`) with Shopify (`0`), found no drift and skipped the row silently. It recorded a belief of 0, which then excluded the row from suspected-only sweeps. In `align-sweep --end-at-zero` only, a live listing that reads 0 while Shopify is sold out is now planned as an END through the unchanged ceremony. Sold-out live rows are always read in suspected-only mode. `plan`/`dispatch` and every non-sold-out case still deny `PLAN_NO_DRIFT`. The change is in `src/price-inventory-admin/manifest.ts` and `program.ts`, both protected paths that need a human merge. Regression: `src/server/sell-out-zero-read-live.test.ts`.
+
 ### 2026-11-30: Send Shopify available stock in Trading quantity revisions
 
 For `LEICAHIST-DLX`, Shopify had 12 available and eBay showed 18 total with 3 sold, leaving 15 available. The Trading writer was adding past sales to the approved quantity. It now sends the manifest’s available stock directly in `ReviseInventoryStatus`. Regression tests take the quantity from the outgoing XML, preserve sales on the subsequent simulated eBay read, and require the original job to reconcile.
