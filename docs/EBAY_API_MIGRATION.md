@@ -1,0 +1,54 @@
+# ProductPipeline eBay API migration
+
+**Owner:** ProductPipeline maintainers for Used Camera Gear. **Deadline:** eBay's November 30, 2026 developer notice sets June 30, 2027 as the final date for most legacy calls. Check individual retirement dates before each release. The proposed internal cutover target is May 31, leaving June for observation and incident response. [Deprecation status](https://developer.ebay.com/develop/api-deprecation-status) · [Modern APIs migration guide](https://developer.ebay.com/develop/guides/sell/modern-apis-migration-guide)
+
+The December 1 baseline is `367d52a`, verified against Railway health and GitHub main. The Listings page and Publish All share a catalog that currently needs a successful Trading read and a successful Inventory REST read. A broken catalog can hide a listing from operators and stop publishing or stock alignment. An incorrect quantity can leave a used item on sale after it has sold in-store. ProductPipeline's deployed policy assigns these responsibilities to its controlled operator commands. Keep that ownership and the existing approval, idempotency and reconciliation boundaries through the API change.
+
+## Work in release order
+
+| Target | Deliverable and dependencies | Evidence to advance |
+| --- | --- | --- |
+| December 2026 | **Catalog identity and active listings.** Replace Trading `GetUser` and `GetMyeBaySelling` with the GraphQL User query and `sellerListingSearch.activeListings`. Establish which identity eBay returns for this app and bind it to the verified seller. Obtain Sandbox read access to `commerce.identity.readonly` and `sell.listing.read`. Keep reading Inventory REST items and offers, including unpublished offers and exact-absent inventory checks. | Compare complete same-seller, same-market observations. Match exact listing IDs and raw SKUs, including blank and variation SKUs, duplicates, aliases, more than 500 items, and Stock Keeping Units present in both API models. Record each difference and its explanation. A partial page, error union, wrong seller or uncertain completeness must block promotion. |
+| January 2027 | **Detail reads and stock parity.** Replace `GetItem` with `sellerListings` for an exact Trading listing ID and the relevant REST reads for an Inventory-managed listing. Reconstruct the catalog projection used by Listings, listing drafts, Publish All and stock reconciliation. | Compare listing and offer ownership, price and currency, available stock, condition, title, category, policies and Best Offer fields used by those consumers. Verify that the ready-to-list decision and the action chosen for each SKU agree. Compare old and new reads on production under bounded read-only authority before making modern reads authoritative. |
+| February 2027 | **One positive stock update.** Route a verified Trading-managed single-SKU fixed-price listing to GraphQL `bulkUpdateInventory`. Send the approved absolute available quantity to one listing ID. Keep Inventory-managed items on the existing Inventory REST adapter. | In Sandbox set a partially sold listing showing 15 available to 12. Re-read 12 available, the original price and the same listing/SKU. Exercise quantity already aligned, wrong target, duplicate SKU, multi-variation, missing read, partial success and timeout. For production, use one approved target, one writer and one dispatch in the existing price/inventory ceremony. Read back before releasing another SKU. |
+| March 2027 | **Sell-out and restock, then pricing and editing.** For Trading listings replace `EndFixedPriceItem` and `RelistFixedPriceItem` with `endListing` and `relistListing`. Migrate `ReviseFixedPriceItem` to `updateListing`, and ordinary price updates to the appropriate price mutation. Preserve Best Offer floors and marketplace currency. Keep Inventory offer withdrawal/publication on REST. | Sell the last unit in-store, confirm the exact eBay listing ends, then restock and verify that only one listing is active and the replacement listing ID is recorded. Include leftover Inventory data, reserved SKUs, and a multi-variation listing. Test a price drop across an offer threshold. Complete these checks before switching the **whole** stock workflow. |
+| April 2027 | **Notifications and remaining callers.** Move Trading notification preferences and XML deliveries to Notification REST subscriptions and verified modern topics. Replace the Sandbox canary's `GetSellerList` proof as well. Keep paid-order reads and shipment tracking on Fulfillment REST and new publications on Inventory REST. | Shadow notification deliveries with side effects disabled. Compare sale/end/revise/list events and delivery lag. In particular, `ItemSold` has no direct equivalent, and an auction end alone does not establish payment. Prove duplicate/reordered events leave one action and periodic reads cover missed deliveries. Preserve the order watermark and all duplicate and rate controls. |
+| May 2027 | **Cut over by responsibility and retire XML.** Recheck eBay scopes, quotas, field coverage and service availability. Promote only the verified path for that cohort. Remove retired callers, old notification subscriptions and fallback configuration after operational acceptance. | Search source, scripts and built artifacts for Trading headers, XML calls and subscriptions. Check real call usage for an agreed observation window including publish, sale, restock and fulfillment. Record outstanding exceptions and their owners. Close after sustained agreement and a rehearsed rollback. |
+
+Catalog fields returned by GraphQL can differ from `GetItem`. A partial response or missing title, policy or quantity must remain unknown until the field is sourced. Inventory-created offers continue to use Inventory REST. Search visibility alone cannot establish management ownership. [Listing API](https://developer.ebay.com/develop/api/sell/listing_gql) · [Listing management guide](https://developer.ebay.com/develop/guides/sell/listing-management)
+
+## First implementation and how to run it
+
+The standalone command reads a single Sandbox seller's active US listings, including item SKUs and available quantities. It checks the seller on every page, follows eBay's cursors, checks final counts and compares the results to an independent reference. Given a supported target and matching observations, it prints the exact one-item stock mutation as a preview. The only network operation this command can issue is its fixed Sandbox catalog query. It has no production or mutation transport. [Published GraphQL schema](https://developer.ebay.com/develop/api/spec/listing_gql.graphqls)
+
+1. In a private local file, prepare a complete reference from a separate, recent **Sandbox** observation of the same seller's active US listings. Record one row per listing and raw SKU. Identify the model from the existing reader and offer evidence. Use the exact verified account identifier expected from GraphQL `user.userId`. That value can differ from the storefront username. Use the observed available quantity. For a Trading read that reports total and sold, subtract sold **once**. Omit `target` for a catalog-only check. Example with fictional values:
+
+   ```json
+   {
+     "environment": "sandbox",
+     "marketplace": "EBAY_US",
+     "sellerId": "fixture-seller",
+     "complete": true,
+     "rows": [{"listingId":"101","sku":"LENS","model":"trading_api","available":15}],
+     "target": {"listingId":"101","sku":"LENS","available":12}
+   }
+   ```
+
+2. To replay saved responses, put the unmodified GraphQL response envelopes in page order in a JSON array. To run the Sandbox read, supply a short-lived Sandbox user token on stdin through your approved credential provider. The token needs the two read scopes above. Keep tokens and private captures outside Git.
+
+   ```sh
+   npx tsx src/ebay-modernization/rehearse.ts replay reference.json pages.json
+   # stdin from the credential provider
+   npx tsx src/ebay-modernization/rehearse.ts sandbox reference.json
+   ```
+
+3. Inspect the differences by listing ID and SKU. Exit 1 means the read or input was unusable. Exit 2 means comparable catalog rows differed. Exit 0 means the comparison finished without differences in the compared rows. Read the separate stock status. A known Inventory-managed row goes to the REST workflow even when GraphQL omits it. A missing or unknown Trading quantity, unexpected listing, or mismatch blocks the preview. Auctions, ambiguous SKUs and variations do not qualify for this first stock preview. Zero goes to the sell-out workflow. Only the stock quantity belongs in the positive-quantity preview.
+
+The included fixtures can be exercised with `npx vitest run src/ebay-modernization/rehearse.test.ts`. They establish request construction and local behavior. The next milestone is a paired Sandbox read using an independently verified seller pin and scoped grant. Then add missing facet/detail coverage and test Sandbox mutation outcomes inside the existing ceremony. A zero difference count from this tool alone cannot authorize a writer or prove full catalog parity.
+
+## Promotion, rollback and handoff
+
+- **Reads.** Run both readers on the same seller, marketplace and bounded time interval. Include Inventory items, offers and active Trading listings in the final projection. Compare publish eligibility and stock decisions across a normal listing change, sale and restock. Record counts, timestamps, build and redacted exceptions. Overlap live-read results only within the verified quota budget. Promote the modern reader by configuration after review.
+- **Writes.** Bind the API choice to the management model and the exact action recorded in the existing durable job. Use the original approval, seller/store, listing ID, raw SKU and current Shopify available stock. Re-read after dispatch. HTTP 200 alone proves nothing about GraphQL business success or item identity. An ambiguous timeout or partial result leaves the job pending reconciliation. Never retry through the other API as a fallback.
+- **On divergence.** Stop promotion or pause the affected writer. Preserve the event, job and watermark, and reconcile remotely before any further dispatch. Before retirement, restore the previously verified read adapter or, for subsequent reconciled jobs, its sole writer. After retirement the fallback is a paused affected responsibility with operator review. A database rollback cannot reverse an eBay stock change.
+- **Next operator.** Record the tested build, Sandbox grant and marketplace verification (redacted), reference/candidate timestamps, exact counts, mismatch reasons, canary outcome and rollback result in the handoff. The ProductPipeline operator approves each production cohort. [Stock dispatch](PRICE_INVENTORY_DISPATCH.md) · [Activation runbook](ACTIVATION_RUNBOOK.md) · [Sandbox listing canary](SANDBOX_LISTING_CANARY.md)

@@ -568,6 +568,10 @@ This board is the coordinator-facing work queue. The user directs an agent to ex
 
 **Single activation entry point:** `docs/ACTIVATION_RUNBOOK.md` — the ordered operator sequence (store init/upgrade to v3, G3 one-click signed-in save, listing ceremonies, MC toggle-off evidence → price/inventory takeovers, `write_orders` app version + MC order-import-off → clamped watermark → per-order import) and the checklist of user-only steps. This container holds no provider credentials; every ceremony runs on the Railway box.
 
+### 2026-12-01 — eBay API retirement
+
+Catalog reads and available-stock updates are the first migration responsibilities. The initial deliverable is a Sandbox comparison command and a quantity preview. Sandbox read parity, one-action stock dispatch and production promotion are open. Track the remaining listing, pricing and notification milestones in the [API migration plan](docs/EBAY_API_MIGRATION.md).
+
 ## 15. Brain Index — Task Router (read this, not everything)
 
 Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–2 and 12, the latest dated handoff in §16, the newest entries under `PROJECT.md` → Recent Changes, and `git log --oneline -20`). After that, read ONLY what your task needs:
@@ -585,6 +589,7 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 | Migration-state store / schema / ceremonies | `docs/MIGRATION_STATE.md`, `docs/MIGRATION_ADMIN.md` | `src/migration-store/`, `src/migration-admin/` |
 | Draft editor UI / workspace / drafts | `docs/LISTING_CONTROL_MODEL.md` (incl. "Editor picker metadata"), `docs/LISTING_CONTROL_ADMIN.md` | `src/web/`, `src/server/listing-draft-service.ts`, `src/server/routes/shadow-api.ts` |
 | eBay description template | template section of `docs/LISTING_REVISE_DISPATCH.md` | `src/server/listing-description-template.ts` |
+| eBay 2027 API retirement, catalog comparison and stock preview | [Migration plan and operator steps](docs/EBAY_API_MIGRATION.md) | `src/ebay-modernization/` |
 | Live listing census / read paths | `docs/AUTHORITATIVE_READ_CAPTURE.md`, `docs/READ_ONLY_PARITY.md` | `src/server/live-listing-catalog*.ts`, `src/server/enriched-listing-detail.ts` |
 | Credentials / auth / 401s | `docs/SHOPIFY_CREDENTIAL_ROTATION.md`, `docs/RELEASE_MAINTENANCE_INCIDENTS.md`, Learnings L1/L8 | `src/shopify/request-verification.ts`, `src/config/credentials.ts` |
 | Deploy / ops / "is it live" | Section 16, `docs/ACTIVATION_RUNBOOK.md` §0–1, Learnings L2/L10 | — |
@@ -859,3 +864,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L136 (2026-11-30, developer handoff).** A dirty checkout still based on the August pre-cutover code and a fresh clone of November `main` gave different answers about who imports orders. Fetch `origin/main` and identify both SHAs before transferring context. A matching Railway `buildCommit` proves which release is serving. Check the separate cached monitoring status before describing operations as healthy. See §12 and §16 for the reproducible checks and dated evidence.
 
 - **L137 (2026-11-30, correction to L43).** The `GetItem` read and `ReviseInventoryStatus` request use different quantity conventions. An eBay read can require total minus sold to derive availability. The revision request takes the number available for purchase. After catalog recovery, Shopify showed 12 available for `LEICAHIST-DLX`; eBay reported 18 total, 3 sold and 15 available. Adding sales to the request reproduced that three-unit excess. The writer now sends the exact available quantity in the approved manifest. The end-to-end fixture models the provider’s response to the serialized quantity, so reconciliation catches a wrong request. [eBay Trading API reference](https://developer.ebay.com/devzone/xml/docs/reference/ebay/ReviseInventoryStatus.html)
+
+- **L138 (2026-12-01, Trading retirement).** The eBay Listing GraphQL schema separates active-list search from single-listing detail. A stock mutation takes the absolute available quantity and requires a Trading-managed target. Keep Inventory API-created offers on REST and include both models in catalog parity before switching Publish All or stock reconciliation. The first comparison command exercises Sandbox reads and prints a stock request locally. Its fixture result grants no writer authority. [Plan and schema references](docs/EBAY_API_MIGRATION.md)
