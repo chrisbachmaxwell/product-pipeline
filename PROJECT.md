@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-09: Publish All refreshes a spent draft without manual work (incident #278)
+
+Two items skipped with "A previous attempt already used this draft — open the item and publish from there". After a replay denial (`CREATE_INTENT_ALREADY_RECORDED`), Publish All refreshes the draft into a new revision. It gave up on that refresh after a single refused save, and gave up at once when an earlier create was still open on the ledger. The refresh now retries one stale refusal and one catalog-side refusal (after the census pause), like the prepare step. An open earlier create is re-checked inline with the same zero-write reconcile the startup sweep uses, and the refresh proceeds once the ledger shows it closed. The skip reason now names what refused and says the next run retries. No ceremony, protected path or provider call changed. Regression tests: `src/server/publish-all-intent-refresh.test.ts` (real reader and draft service). Learning L145.
+
 ### 2026-12-01: Select the fulfillment policy by eBay listing price
 
 New eBay listings priced at $100 USD or less use fulfillment policy `297085894011`. Prices above $100 use `300881104011`. Preflight and dispatch bind the selected policy to the exact Shopify price in the publish manifest. Reconciliation still verifies older jobs against their original approval digest.
