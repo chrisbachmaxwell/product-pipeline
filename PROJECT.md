@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-10: End live sold-out listings even when eBay already reads zero (incidents #266 and #280)
+
+`3045C002-U307` and earlier `9781681987712-U515` stayed live on eBay after selling out. The `--end-at-zero` sweep compared eBay's quantity read (`0`) with Shopify's (`0`), found no drift and skipped the row without a summary code. It also remembered 0, which kept the row out of suspected-only sweeps. In `align-sweep --end-at-zero` only, a live listing that reads 0 while Shopify is sold out is now planned as an END through the unchanged ceremony, and sold-out live rows are always read in suspected-only mode. `plan`/`dispatch` and every non-sold-out case still deny `PLAN_NO_DRIFT`. This carries PR #267's change, which no longer merged cleanly, forward onto current `main`. The watchdog's oversell hint now names the silent no-drift skip. Protected paths (`src/price-inventory-admin/`) need a human merge. Regression: `src/server/sell-out-zero-read-live.test.ts` (L146).
+
 ### 2026-12-01: Select the fulfillment policy by eBay listing price
 
 New eBay listings priced at $100 USD or less use fulfillment policy `297085894011`. Prices above $100 use `300881104011`. Preflight and dispatch bind the selected policy to the exact Shopify price in the publish manifest. Reconciliation still verifies older jobs against their original approval digest.

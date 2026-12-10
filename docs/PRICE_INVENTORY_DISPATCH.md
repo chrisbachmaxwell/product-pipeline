@@ -133,7 +133,13 @@ writers live at once, and dispatch is denied unless the current owner is
    (quantity must be a non-negative integer; price must be
    `{amount, currency}` with a positive decimal amount), and — critically —
    on `PLAN_NO_DRIFT` when the values already agree: no drift, no plan, no
-   write.
+   write. One exception exists, and only in `align-sweep --end-at-zero`
+   (incidents #266 and #280, Brain L146): a **live** listing whose eBay quantity
+   already reads 0 while Shopify is sold out is planned as an END
+   (`before: "0"`, `after: "0"`), because eBay reports 0 on listings that
+   stay buyable (L64). That sweep also always reads sold-out live rows in
+   `--suspected-only` mode, so a remembered quantity of 0 cannot hide them.
+   `plan` and `dispatch` keep the strict rule.
 
 2. **Dispatch** — the one action. Passing the exact target, the field, and
    the manifest digest from plan *is* the operator approval:
