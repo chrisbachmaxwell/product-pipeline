@@ -350,6 +350,17 @@ function isSameAlignedValue(
 export function deriveAlignmentManifest(input: {
   basis: ListingDraftBasis;
   field: AlignmentField;
+  /**
+   * Sell-out sweep only (`--end-at-zero`). Incident #286 (L147): eBay can
+   * report 0 available on a listing that is still LIVE (an out-of-stock
+   * listing stays in the active census). Quantity 0 = 0 is "no drift" for
+   * a revise, but the sell-out policy is END, and a live listing is still
+   * drift for that policy. With this flag a quantity target whose Shopify
+   * source is 0 and whose fresh eBay detail says the listing is active is
+   * planned even when eBay already reports 0, so the caller can END it. The
+   * caller must dispatch such a manifest only as an END, never a revise.
+   */
+  endLiveListingAtZero?: boolean;
 }): DerivedAlignmentManifest {
   const { basis, field } = input;
   if (!ALIGNMENT_FIELDS.includes(field)) deny('PLAN_FIELD_INVALID');
@@ -358,7 +369,11 @@ export function deriveAlignmentManifest(input: {
   if (after === null) return deny('PLAN_SOURCE_VALUE_INVALID');
   assertValidAfterValue(field, after);
   const before = basis.observed[field];
-  if (isSameAlignedValue(field, before, after)) deny('PLAN_NO_DRIFT');
+  const liveListingNeedsEnd = input.endLiveListingAtZero === true
+    && field === 'quantity'
+    && parseAlignmentQuantity(after) === 0
+    && basis.workspace?.ebayDetail?.actual.lifecycle.active === true;
+  if (isSameAlignedValue(field, before, after) && !liveListingNeedsEnd) deny('PLAN_NO_DRIFT');
   // L105: a Trading price drop to or below a Best Offer floor must lower that
   // floor in the same revise, or eBay refuses it (23004) on every sweep. The
   // Inventory-model bulk price call cannot carry offer terms, so that model

@@ -83,7 +83,9 @@ function oversellGuardDetail(row: SnapshotRow): string {
       + 'attempted. Find where live-listing-catalog.ts adds those reasons.';
   }
   return ' The catalog classifies this row \'active\', so the sweep selected it: '
-    + 'look for this SKU\'s skip code in the "[Inventory Alignment]" summary log line.';
+    + 'look for this SKU\'s skip code in the "[Inventory Alignment]" summary log line. '
+    + 'No per-SKU code means it was counted in skippedNoDrift (L147: eBay already '
+    + 'reported 0 on a still-live listing).';
 }
 type Snapshot = { observedAtUtc: string; rows: readonly SnapshotRow[]; refreshFailed?: boolean };
 
