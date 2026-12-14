@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-01. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-14. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-14: Include buyer-paid shipping on new eBay imports
+
+The order importer previously sent item prices and a shipping address but omitted the delivery charge. The proposed fix adds one net shipping line to Shopify and the approved import manifest. Fixture tests cover paid, discounted, free, missing, multi-line and invalid delivery amounts. This applies to new imports only. Existing orders and payment transactions require separate accounting review.
 
 ### 2026-12-01: Select the fulfillment policy by eBay listing price
 

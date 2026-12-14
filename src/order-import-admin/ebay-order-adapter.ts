@@ -89,6 +89,7 @@ export type EbayShippingPassthrough = Readonly<{
 }>;
 
 export type FetchedEbayOrder = PolledEbayOrder & Readonly<{
+  shippingCharge: Readonly<{ value: string; currency: string }> | null;
   shippingPassthrough: EbayShippingPassthrough | null;
 }>;
 
@@ -127,6 +128,54 @@ function money(value: unknown): Readonly<{ value: string; currency: string }> | 
   const record = value as Record<string, unknown>;
   if (typeof record.value !== 'string' || typeof record.currency !== 'string') return null;
   return Object.freeze({ value: record.value.slice(0, 32), currency: record.currency.slice(0, 8) });
+}
+
+// This store settles in USD. Parse the original string before any truncation
+// and keep all discount arithmetic in integer cents.
+function shippingCents(raw: unknown): number {
+  const amount = asRecord(raw);
+  const match = typeof amount.value === 'string'
+    ? /^(-?)(\d{1,10})(?:\.(\d{1,2})0*)?$/.exec(amount.value)
+    : null;
+  if (!match || amount.currency !== 'USD') return deny('ORDER_READ_FAILED');
+  const cents = Number(match[2]) * 100 + Number((match[3] ?? '').padEnd(2, '0'));
+  return match[1] ? -cents : cents;
+}
+
+function buyerShippingCharge(
+  order: Record<string, any>,
+  lines: readonly PolledEbayOrderLineItem[],
+): FetchedEbayOrder['shippingCharge'] {
+  const summary = order.pricingSummary;
+  let cents = 0;
+  if (summary?.deliveryCost != null || summary?.deliveryDiscount != null) {
+    // eBay reports the gross order delivery cost and a signed discount.
+    const gross = shippingCents(summary.deliveryCost);
+    const discount = summary.deliveryDiscount == null ? 0 : shippingCents(summary.deliveryDiscount);
+    if (gross < 0 || discount > 0 || gross + discount < 0) return deny('ORDER_READ_FAILED');
+    cents = gross + discount;
+  } else {
+    // The per-line shippingCost already covers all units. Never add it on
+    // top of an order summary or infer shipping from a tax-inclusive total.
+    for (const item of order.lineItems) {
+      const delivery = item.deliveryCost;
+      if (delivery == null) continue;
+      const gross = shippingCents(delivery.shippingCost);
+      const discount = delivery.discountAmount == null ? 0 : Math.abs(shippingCents(delivery.discountAmount));
+      if (gross < discount) return deny('ORDER_READ_FAILED');
+      cents += gross - discount;
+    }
+  }
+  if (cents === 0) return null;
+  if (!Number.isSafeInteger(cents)
+    || (summary?.total != null && summary.total.currency !== 'USD')
+    || lines.some((line) => line.cost !== null && line.cost.currency !== 'USD')) {
+    return deny('ORDER_READ_FAILED');
+  }
+  return Object.freeze({
+    value: `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`,
+    currency: 'USD',
+  });
 }
 
 /**
@@ -187,6 +236,7 @@ function extractOrder(raw: unknown, includeShipping: boolean): FetchedEbayOrder 
     fulfillmentStatus: safeText(record.orderFulfillmentStatus ?? 'UNKNOWN', 64),
     paymentStatus: safeText(record.orderPaymentStatus ?? 'UNKNOWN', 64),
     total: money(record.pricingSummary?.total),
+    shippingCharge: includeShipping ? buyerShippingCharge(record, lineItems) : null,
     lineItems: Object.freeze(lineItems),
     shippingPassthrough,
   });

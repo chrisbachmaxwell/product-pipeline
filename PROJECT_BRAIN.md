@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-14 order import investigation
+
+Production `7068ecab` omitted buyer-paid delivery from Shopify order creation. The local correction is covered by the [order import fixtures](src/order-import-admin/__tests__/order-import-admin.test.ts). After deployment, verify the next naturally imported paid-shipping order against eBay. Never replay an existing order for verification.
+
 ### 2026-11-30 handoff
 
 | Question | Verified evidence and follow-up |
@@ -878,3 +882,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L143 (2026-12-01, eBay's two catalog reads can disagree about an empty active list).** At 12:29 p.m. Mountain, Shopify displayed zero live listings and 148 reviews after showing 126 live and 52 reviews. Inventory still reported published active offers. Recheck an empty Trading census when Inventory binds a published active offer to an exact listing ID. If the contradiction persists, the snapshot must fail instead of marking live SKUs missing or increasing the publish-ready count.
 
 - **L144 (2026-12-01, fulfillment policy is part of the create approval).** New US listings use `297085894011` at $100 USD or less and `300881104011` above $100. Select from the exact price included in the approved manifest so single-item and batch publishing agree. Reconcile older jobs against their recorded approval digest and keep their prior intent eligible for replay detection when a revised policy would change the manifest digest.
+
+- **L145 (2026-12-14, buyer-paid delivery).** Shopify requires a separate order-level `shippingLines` price even when items require shipping and an address is present. The [eBay Fulfillment schema](https://developer.ebay.com/api-docs/master/sell/fulfillment/openapi/3/sell_fulfillment_v1_oas3.json) defines delivery cost before discounts and a signed delivery discount. The order total can also include taxes and fees. Financial status and recorded payment transactions are separate.

@@ -514,6 +514,84 @@ describe('order-import operator CLI', () => {
     expect(world.lastStdout().pendingPreIntentOrderIds).toEqual([]);
   });
 
+  it.each([
+    { cost: '14.95', discount: undefined, expected: '14.95' },
+    { cost: '14.95', discount: '-4.96', expected: '9.99' },
+    { cost: '14.95', discount: '-14.95', expected: null },
+    { cost: '0.0', discount: undefined, expected: null },
+    { cost: undefined, discount: undefined, expected: '14.95' },
+  ])('imports one net shipping line from fresh order data ($cost, $discount)', async ({
+    cost, discount, expected,
+  }) => {
+    const world = createWorld();
+    await establishOwnership(world);
+    await establishWatermark(world);
+    world.setClock('2026-08-19T18:05:00.000Z');
+    const order = ebayOrderFixture(ORDER_ID, '2026-08-19T18:00:30.000Z');
+    const usd = (value: string) => ({ value, currency: 'USD' });
+    world.ebayListOrders = [order];
+    const line = {
+      lineItemId: 'fixture-line', sku: SKU, title: 'Camera', quantity: 1,
+      lineItemCost: usd('59.95'), deliveryCost: { shippingCost: usd('14.95') },
+    };
+    const lines = cost === undefined ? [
+      { ...line, quantity: 2, deliveryCost: { shippingCost: usd('10.00') } },
+      { ...line, lineItemId: 'second-line', deliveryCost: {
+        shippingCost: usd('5.95'), discountAmount: usd('1.00'),
+      } },
+    ] : [line];
+    world.ebayOrderDetails.set(ORDER_ID, {
+      ...order,
+      pricingSummary: {
+        total: usd('80.99'),
+        deliveryCost: cost === undefined ? undefined : usd(cost),
+        deliveryDiscount: discount === undefined ? undefined : usd(discount),
+      },
+      lineItems: lines,
+    });
+    world.variantsBySku.set(SKU, VARIANT_GID);
+    await world.run(['poll', '--migration-store', world.migrationDatabasePath, '--max-orders', '10']);
+    await world.run(['import', '--migration-store', world.migrationDatabasePath,
+      '--order-id', ORDER_ID, '--confirm-lightspeed']);
+    expect(world.orderCreateCalls).toHaveLength(1);
+    const input = world.orderCreateCalls[0]!;
+    expect(input.lineItems).toMatchObject(lines.map(({ quantity }) => ({
+      quantity, priceSet: { shopMoney: { amount: '59.95' } },
+    })));
+    expect(input.shippingLines).toEqual(expected === null ? undefined : [{
+      title: 'eBay shipping', priceSet: { shopMoney: { amount: expected, currencyCode: 'USD' } },
+    }]);
+    expect(input.transactions).toBeUndefined();
+  });
+
+  it.each([
+    { value: '14.95', currency: 'EUR' },
+    { value: '14.959', currency: 'USD' },
+    { value: '-1.00', currency: 'USD' },
+  ])('refuses invalid shipping before reserving a write ($value $currency)', async (deliveryCost) => {
+    const world = createWorld();
+    await establishOwnership(world);
+    await establishWatermark(world);
+    world.setClock('2026-08-19T18:05:00.000Z');
+    const order = ebayOrderFixture(ORDER_ID, '2026-08-19T18:00:30.000Z');
+    world.ebayListOrders = [order];
+    world.ebayOrderDetails.set(ORDER_ID, { ...order, pricingSummary: { deliveryCost } });
+    world.variantsBySku.set(SKU, VARIANT_GID);
+    await world.run(['poll', '--migration-store', world.migrationDatabasePath, '--max-orders', '10']);
+    await world.run(['import', '--migration-store', world.migrationDatabasePath,
+      '--order-id', ORDER_ID, '--confirm-lightspeed']);
+    expect(world.lastStderr().code).toBe('ORDER_READ_FAILED');
+    expect(world.orderCreateCalls).toHaveLength(0);
+    const store = openMigrationStoreReadOnly({
+      databasePath: world.migrationDatabasePath, expectedScope: MIGRATION_SCOPE,
+    });
+    try {
+      expect(store.getCounts()).toMatchObject({ idempotency_intents: 0, execution_jobs: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
   it('imports exactly one order end to end and persists no PII byte', async () => {
     const world = createWorld();
     await establishOwnership(world);
@@ -546,6 +624,7 @@ describe('order-import operator CLI', () => {
     expect(createInput.tags).toEqual(['eBay', `eBay-${ORDER_ID}`]);
     expect(createInput.sourceIdentifier).toBe(ORDER_ID);
     expect(createInput.financialStatus).toBe('PAID');
+    expect(createInput.shippingLines).toBeUndefined();
     expect(createInput.sourceName).toBe('ebay');
     // Traceability moved off the Notes field (2026-09-24): the eBay order
     // id rides sourceIdentifier + a labeled custom attribute instead.

@@ -191,9 +191,16 @@ Steps, all fail-closed, in order:
 4. Payload build: every line item is resolved by exact SKU via
    `productVariants(first: 1, query: "sku:'<sku>'")`; any unresolvable SKU
    denies `IMPORT_SKU_UNRESOLVED` before any write. Tags
-   `['eBay', 'eBay-<orderId>']`, a note referencing the eBay order id,
+   `['eBay', 'eBay-<orderId>']`, custom attributes identifying the eBay order and importer,
    financial status from the eBay payment status, `sourceName: 'ebay'`, and
    `sourceIdentifier: '<orderId>'`.
+   For USD orders, a positive net delivery charge becomes one Shopify
+   `shippingLines` entry titled `eBay shipping`. Use the fresh eBay order's
+   `pricingSummary.deliveryCost` plus the signed `deliveryDiscount`.
+   When both are absent, sum each line's shipping cost once after discounts.
+   Free or absent delivery adds no charge. Invalid amounts or currency mismatches
+   fail before an intent is reserved. The importer never derives shipping from
+   the difference between the item subtotal and the order total.
    Buyer shipping details pass through to the provider call ONLY — never
    persisted, never logged, never in any stored payload (the store holds
    digests of a PII-free manifest only).

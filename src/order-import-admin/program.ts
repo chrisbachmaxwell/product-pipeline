@@ -1075,7 +1075,13 @@ export function buildOrderImportAdminProgram(
             });
           }
           const financialStatus = fresh.paymentStatus === 'PAID' ? 'PAID' : 'PENDING';
+          const charge = fresh.shippingCharge;
+          const shippingLines = charge === null ? [] : [{
+            title: 'eBay shipping',
+            priceSet: { shopMoney: { amount: charge.value, currencyCode: charge.currency } },
+          }];
           const orderInput: Record<string, unknown> = {
+            ...(shippingLines.length ? { shippingLines } : {}),
             lineItems: resolvedLines.map((line) => ({
               variantId: line.variantGid,
               quantity: line.quantity,
@@ -1128,8 +1134,9 @@ export function buildOrderImportAdminProgram(
           // The desired-state evidence digest deliberately covers only the
           // non-PII manifest: order id, tag, resolved lines, status, totals.
           const manifestDigest = sha256Digest({
-            schemaVersion: 2,
+            schemaVersion: 3,
             type: 'order_import_manifest',
+            shippingLines,
             orderId,
             tag,
             financialStatus,
