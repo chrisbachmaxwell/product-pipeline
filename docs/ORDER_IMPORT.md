@@ -192,7 +192,7 @@ Steps, all fail-closed, in order:
    `productVariants(first: 1, query: "sku:'<sku>'")`; any unresolvable SKU
    denies `IMPORT_SKU_UNRESOLVED` before any write. Tags
    `['eBay', 'eBay-<orderId>']`, custom attributes identifying the eBay order and importer,
-   financial status from the eBay payment status, `sourceName: 'ebay'`, and
+   `sourceName: 'ebay'`, and
    `sourceIdentifier: '<orderId>'`.
    For USD orders, a positive net delivery charge becomes one Shopify
    `shippingLines` entry titled `eBay shipping`. Use the fresh eBay order's
@@ -201,6 +201,19 @@ Steps, all fail-closed, in order:
    Free or absent delivery adds no charge. Invalid amounts or currency mismatches
    fail before an intent is reserved. The importer never derives shipping from
    the difference between the item subtotal and the order total.
+   When the fresh eBay order reports `PAID`, include exactly one successful
+   `SALE` transaction with gateway `ebay` in that same `orderCreate`. Let
+   Shopify derive payment status. Other statuses retain `PENDING` without
+   a transaction. No collection, capture, separate payment API or replay.
+   The USD receipt matches net merchandise plus net delivery. Exclude
+   marketplace tax and fees. eBay line prices cover all units, so allocate
+   the discounted line total across the quantity in cents. Split a line
+   into two unit prices only if necessary to preserve the exact total.
+   Reject invalid prices, inconsistent discounts, unsupported adjustments
+   and receipts exceeding the eBay total before reserving an intent.
+   Verify a new order by checking for one successful eBay sale, received
+   equal to the Shopify total and zero outstanding. Older imports with
+   a Paid label but no transaction require separate reconciliation.
    Buyer shipping details pass through to the provider call ONLY — never
    persisted, never logged, never in any stored payload (the store holds
    digests of a PII-free manifest only).

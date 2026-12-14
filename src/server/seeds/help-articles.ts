@@ -297,6 +297,16 @@ This applies only to Inventory-managed listings, and only to content fields (tit
 Shipping or deploying this CLI performs no provider action. See \`docs/SANDBOX_LISTING_CANARY.md\` for the complete manifest, credential, commands, and proof boundaries.`,
   },
   {
+    question: 'How do I verify a newly imported eBay payment?',
+    category: 'eBay',
+    sort_order: 4,
+    answer: `When eBay reports a new order as paid, ProductPipeline records the external sale when it creates the Shopify order. eBay has already collected the payment.
+
+1. Match the eBay order ID in Shopify to Seller Hub.
+2. Compare net merchandise and buyer-paid shipping. Marketplace taxes can make the eBay buyer total higher.
+3. Check for one successful eBay sale and a zero outstanding balance in Shopify. If a Paid order shows zero received, check the original sale in eBay and Lightspeed before making any adjustment. Never collect again or reimport the order.`,
+  },
+  {
     question: 'How does eBay order sync work?',
     category: 'eBay',
     sort_order: 4,

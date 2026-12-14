@@ -515,13 +515,13 @@ describe('order-import operator CLI', () => {
   });
 
   it.each([
-    { cost: '14.95', discount: undefined, expected: '14.95' },
-    { cost: '14.95', discount: '-4.96', expected: '9.99' },
-    { cost: '14.95', discount: '-14.95', expected: null },
-    { cost: '0.0', discount: undefined, expected: null },
-    { cost: undefined, discount: undefined, expected: '14.95' },
+    { cost: '14.95', discount: undefined, expected: '14.95', amount: '74.90' },
+    { cost: '14.95', discount: '-4.96', expected: '9.99', amount: '69.94' },
+    { cost: '14.95', discount: '-14.95', expected: null, amount: '59.95' },
+    { cost: '0.0', discount: undefined, expected: null, amount: '59.95' },
+    { cost: undefined, discount: undefined, expected: '14.95', amount: '194.80' },
   ])('imports one net shipping line from fresh order data ($cost, $discount)', async ({
-    cost, discount, expected,
+    cost, discount, expected, amount,
   }) => {
     const world = createWorld();
     await establishOwnership(world);
@@ -535,7 +535,7 @@ describe('order-import operator CLI', () => {
       lineItemCost: usd('59.95'), deliveryCost: { shippingCost: usd('14.95') },
     };
     const lines = cost === undefined ? [
-      { ...line, quantity: 2, deliveryCost: { shippingCost: usd('10.00') } },
+      { ...line, quantity: 2, lineItemCost: usd('119.90'), deliveryCost: { shippingCost: usd('10.00') } },
       { ...line, lineItemId: 'second-line', deliveryCost: {
         shippingCost: usd('5.95'), discountAmount: usd('1.00'),
       } },
@@ -543,7 +543,7 @@ describe('order-import operator CLI', () => {
     world.ebayOrderDetails.set(ORDER_ID, {
       ...order,
       pricingSummary: {
-        total: usd('80.99'),
+        total: usd(cost === undefined ? '194.80' : '80.99'),
         deliveryCost: cost === undefined ? undefined : usd(cost),
         deliveryDiscount: discount === undefined ? undefined : usd(discount),
       },
@@ -561,7 +561,81 @@ describe('order-import operator CLI', () => {
     expect(input.shippingLines).toEqual(expected === null ? undefined : [{
       title: 'eBay shipping', priceSet: { shopMoney: { amount: expected, currencyCode: 'USD' } },
     }]);
-    expect(input.transactions).toBeUndefined();
+    expect(input.transactions).toEqual([{
+      gateway: 'ebay', kind: 'SALE', status: 'SUCCESS',
+      amountSet: { shopMoney: { amount, currencyCode: 'USD' } },
+    }]);
+    expect(input.financialStatus).toBeUndefined();
+  });
+
+  async function importWithPricing(overrides: Record<string, unknown>) {
+    const world = createWorld();
+    await establishOwnership(world);
+    await establishWatermark(world);
+    world.setClock('2026-08-19T18:05:00.000Z');
+    const order = ebayOrderFixture(ORDER_ID, '2026-08-19T18:00:30.000Z');
+    world.ebayListOrders = [order];
+    world.ebayOrderDetails.set(ORDER_ID, { ...order, ...overrides });
+    world.variantsBySku.set(SKU, VARIANT_GID);
+    await world.run(['poll', '--migration-store', world.migrationDatabasePath, '--max-orders', '10']);
+    await world.run(['import', '--migration-store', world.migrationDatabasePath,
+      '--order-id', ORDER_ID, '--confirm-lightspeed']);
+    return world;
+  }
+
+  const usdMoney = (value: string) => ({ value, currency: 'USD' });
+  const paidLine = { lineItemId: 'first', sku: SKU, title: 'Camera', quantity: 1, lineItemCost: usdMoney('119.95') };
+
+  it('books discounted merchandise and shipping exactly once with uneven unit cents', async () => {
+    const world = await importWithPricing({
+      lineItems: [{ ...paidLine, quantity: 3, discountedLineItemCost: usdMoney('100.00') }],
+      pricingSummary: {
+        priceSubtotal: usdMoney('119.95'), priceDiscount: usdMoney('-19.95'),
+        deliveryCost: usdMoney('14.95'), total: usdMoney('124.00'),
+      },
+    });
+    expect(world.orderCreateCalls).toHaveLength(1);
+    expect(world.orderCreateCalls[0]).toMatchObject({
+      lineItems: [
+        { variantId: VARIANT_GID, quantity: 2, priceSet: { shopMoney: { amount: '33.33' } } },
+        { variantId: VARIANT_GID, quantity: 1, priceSet: { shopMoney: { amount: '33.34' } } },
+      ],
+      transactions: [{ amountSet: { shopMoney: { amount: '114.95', currencyCode: 'USD' } } }],
+    });
+  });
+
+  it.each(['PENDING', 'FAILED', 'FULLY_REFUNDED', 'PARTIALLY_REFUNDED', undefined])(
+    'does not record a sale when the fresh payment status is %s', async (orderPaymentStatus) => {
+      const world = await importWithPricing({ orderPaymentStatus });
+      expect(world.orderCreateCalls).toHaveLength(1);
+      expect(world.orderCreateCalls[0].financialStatus).toBe('PENDING');
+      expect(world.orderCreateCalls[0].transactions).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { lineItems: [] },
+    { lineItems: [{ ...paidLine, lineItemCost: undefined }] },
+    { lineItems: [{ ...paidLine, lineItemCost: usdMoney('0.00') }] },
+    { lineItems: [{ ...paidLine, lineItemCost: usdMoney('-1.00') }] },
+    { lineItems: [{ ...paidLine, lineItemCost: usdMoney('12.345') }] },
+    { lineItems: [{ ...paidLine, lineItemCost: { value: '100', currency: 'EUR' } }] },
+    { lineItems: [{ ...paidLine, discountedLineItemCost: usdMoney('120.00') }] },
+    { pricingSummary: { total: usdMoney('115') } },
+    { pricingSummary: { total: usdMoney('129.95'), priceDiscount: usdMoney('-10') } },
+    { pricingSummary: { total: usdMoney('129.95'), priceSubtotal: usdMoney('130') } },
+    { pricingSummary: { total: usdMoney('129.95'), adjustment: usdMoney('-3') } },
+    { pricingSummary: { total: { value: '129.95', currency: 'CAD' } } },
+  ])('rejects inconsistent paid amounts before an intent %#', async (overrides) => {
+    const world = await importWithPricing(overrides);
+    expect(world.lastStderr().code).toBe('ORDER_READ_FAILED');
+    expect(world.orderCreateCalls).toHaveLength(0);
+    const store = openMigrationStoreReadOnly({ databasePath: world.migrationDatabasePath, expectedScope: MIGRATION_SCOPE });
+    try {
+      expect(store.getCounts()).toMatchObject({ idempotency_intents: 0, execution_jobs: 0 });
+    } finally {
+      store.close();
+    }
   });
 
   it.each([
@@ -623,7 +697,11 @@ describe('order-import operator CLI', () => {
     const createInput = world.orderCreateCalls[0]!;
     expect(createInput.tags).toEqual(['eBay', `eBay-${ORDER_ID}`]);
     expect(createInput.sourceIdentifier).toBe(ORDER_ID);
-    expect(createInput.financialStatus).toBe('PAID');
+    expect(createInput.financialStatus).toBeUndefined();
+    expect(createInput.transactions).toEqual([{
+      gateway: 'ebay', kind: 'SALE', status: 'SUCCESS',
+      amountSet: { shopMoney: { amount: '119.95', currencyCode: 'USD' } },
+    }]);
     expect(createInput.shippingLines).toBeUndefined();
     expect(createInput.sourceName).toBe('ebay');
     // Traceability moved off the Notes field (2026-09-24): the eBay order

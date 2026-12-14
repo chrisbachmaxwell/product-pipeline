@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-14: Record eBay payments when importing new paid orders
+
+Include one successful external eBay sale in the Shopify order creation request and bind it to the version 4 import manifest. Derive the amount from net merchandise and shipping in USD, accounting for discounts and multi-unit lines. Shopify derives the paid status from the transaction. Other statuses retain the previous pending behavior. The existing order identity, duplicate checks and single dispatch still apply. No existing orders are changed. See [order import](docs/ORDER_IMPORT.md).
+
 ### 2026-12-14: Include buyer-paid shipping on new eBay imports
 
 The order importer previously sent item prices and a shipping address but omitted the delivery charge. The proposed fix adds one net shipping line to Shopify and the approved import manifest. Fixture tests cover paid, discounted, free, missing, multi-line and invalid delivery amounts. This applies to new imports only. Existing orders and payment transactions require separate accounting review.
