@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-14: End sold-out eBay listings that eBay already shows at 0 (incident #286)
+
+Listing `147729460856` (`ONABIGSUR-U001`) stayed live after Shopify sold out. eBay already reported 0 available on the still-live (out-of-stock) listing, so the `--end-at-zero` sweep treated it as `PLAN_NO_DRIFT` and logged no per-SKU code. Belief-gated webhook sweeps then skipped it on the remembered 0. With `--end-at-zero`, the sweep now plans and ENDS any sold-out listing that eBay reports live, whatever eBay's quantity. Belief gating always keeps sold-out `active` rows. The draft basis also accepts an Inventory-model sold-out listing whose exact published offer reports `OUT_OF_STOCK`, and withdraws that exact offer. A regression test (`src/server/sell-out-out-of-stock-live-listing.test.ts`) covers the Trading and Inventory shapes, the belief gate, and the no-write cases: no `--end-at-zero`, already ended, stocked, offer on hold. The watchdog hint now names the no-drift path. Touches protected `src/price-inventory-admin` (human merge). See Brain L147.
+
 ### 2026-12-14: Record eBay payments when importing new paid orders
 
 Include one successful external eBay sale in the Shopify order creation request and bind it to the version 4 import manifest. Derive the amount from net merchandise and shipping in USD, accounting for discounts and multi-unit lines. Shopify derives the paid status from the transaction. Other statuses retain the previous pending behavior. The existing order identity, duplicate checks and single dispatch still apply. No existing orders are changed. See [order import](docs/ORDER_IMPORT.md).

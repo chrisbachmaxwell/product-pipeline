@@ -209,12 +209,15 @@ function assertExactTarget(basis: ListingDraftBasis, options: ExactTargetOptions
 async function deriveExactTarget(
   readWorkspace: (catalogId: string) => Promise<ListingWorkspaceDto>,
   options: ExactTargetOptions,
+  /** Sell-out sweep only: a live listing eBay already reports at 0 is still
+   * planned so it can be ENDED (incident #286, L147). */
+  endLiveListingAtZero = false,
 ): Promise<DerivedTarget> {
   const field = exactField(options.field);
   const workspaceDto = await readWorkspace(options.catalogId);
   const basis = deriveListingDraftBasis(workspaceDto);
   assertExactTarget(basis, options);
-  const derived = deriveAlignmentManifest({ basis, field });
+  const derived = deriveAlignmentManifest({ basis, field, endLiveListingAtZero });
   return { basis, field, derived };
 }
 
@@ -1277,6 +1280,13 @@ export function buildPriceInventoryAdminProgram(
           const remembered = beliefs?.all() ?? new Map();
           const candidates = options.suspectedOnly
             ? active.filter((row) => {
+              // Incident #286 (L147): a sold-out row that is still 'active'
+              // has a LIVE listing, which under --end-at-zero always needs
+              // an END. A remembered eBay quantity of 0 (an out-of-stock
+              // listing that stayed live) must never hide it from the
+              // webhook sweep until the next full sweep.
+              if (options.endAtZero && row.shopify?.available != null
+                && row.shopify.available <= 0) return true;
               const belief = remembered.get(row.ebay.sku as string);
               if (!belief) return true; // never observed — must look
               if (belief.listingId !== row.ebay.listingId) return true; // relisted
@@ -1302,7 +1312,9 @@ export function buildPriceInventoryAdminProgram(
             };
             let target: Awaited<ReturnType<typeof deriveExactTarget>>;
             try {
-              target = await deriveExactTarget(readWorkspace, targetOptions);
+              target = await deriveExactTarget(
+                readWorkspace, targetOptions, options.endAtZero === true,
+              );
             } catch (error) {
               // PLAN_NO_DRIFT is the overwhelmingly common case and is not a
               // failure: delta-only means an aligned listing is simply skipped.

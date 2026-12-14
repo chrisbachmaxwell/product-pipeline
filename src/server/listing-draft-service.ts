@@ -461,6 +461,19 @@ function eligibleBasis(workspace: ListingWorkspaceDto): Basis {
       || row.ebay.offerCount !== 0 || row.ebay.unpublishedArtifactCount !== 0))) unavailable();
 
   const detail = workspace.ebayDetail;
+  // Incident #286 (L147): an out-of-stock Inventory listing is still live in
+  // Trading (and in the active census) while its exact offer reports
+  // listingStatus OUT_OF_STOCK, so `lifecycleAligned` is false. For a
+  // sold-out row with one live listing that disagreement is about stock, not
+  // identity: the END (withdraw this exact published offer) is still the
+  // right action. Only that exact shape is accepted; every binding stays.
+  const outOfStockLiveOffer = soldOutLiveListing && detail !== null
+    && detail.management.model === 'inventory_offer'
+    && detail.actual.lifecycle.active === true
+    && detail.management.offer !== null
+    && detail.management.offer.status === 'PUBLISHED'
+    && detail.management.offer.listingStatus === 'OUT_OF_STOCK'
+    && detail.management.offer.listingOnHold !== true;
   if (detail && (detail.identity.sellerId !== LISTING_DRAFT_SCOPE.ebaySellerId
     || detail.identity.marketplaceId !== LISTING_DRAFT_SCOPE.ebayMarketplaceId
     || detail.identity.shopifyProductId !== shopify.productId
@@ -469,7 +482,8 @@ function eligibleBasis(workspace: ListingWorkspaceDto): Basis {
     || detail.identity.listingId !== row.ebay.listingId
     || detail.identity.offerId !== row.ebay.offerId
     || !detail.management.exactBindings.seller || !detail.management.exactBindings.listing
-    || !detail.management.exactBindings.sku || !detail.management.lifecycleAligned)) unavailable();
+    || !detail.management.exactBindings.sku
+    || (!detail.management.lifecycleAligned && !outOfStockLiveOffer))) unavailable();
 
   const managementModel: ListingIdentity['managementModel'] = workspace.mapping.managementModel === 'inventory_offer'
     ? 'inventory_api'
