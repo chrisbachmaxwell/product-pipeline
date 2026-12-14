@@ -89,6 +89,7 @@ export type EbayShippingPassthrough = Readonly<{
 }>;
 
 export type FetchedEbayOrder = PolledEbayOrder & Readonly<{
+  paidAmount: Readonly<{ value: string; currency: string }> | null;
   shippingCharge: Readonly<{ value: string; currency: string }> | null;
   shippingPassthrough: EbayShippingPassthrough | null;
 }>;
@@ -132,7 +133,7 @@ function money(value: unknown): Readonly<{ value: string; currency: string }> | 
 
 // This store settles in USD. Parse the original string before any truncation
 // and keep all discount arithmetic in integer cents.
-function shippingCents(raw: unknown): number {
+function usdCents(raw: unknown): number {
   const amount = asRecord(raw);
   const match = typeof amount.value === 'string'
     ? /^(-?)(\d{1,10})(?:\.(\d{1,2})0*)?$/.exec(amount.value)
@@ -140,6 +141,14 @@ function shippingCents(raw: unknown): number {
   if (!match || amount.currency !== 'USD') return deny('ORDER_READ_FAILED');
   const cents = Number(match[2]) * 100 + Number((match[3] ?? '').padEnd(2, '0'));
   return match[1] ? -cents : cents;
+}
+
+function usd(cents: number) {
+  if (!Number.isSafeInteger(cents) || cents < 0) return deny('ORDER_READ_FAILED');
+  return Object.freeze({
+    value: `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`,
+    currency: 'USD',
+  });
 }
 
 function buyerShippingCharge(
@@ -150,8 +159,8 @@ function buyerShippingCharge(
   let cents = 0;
   if (summary?.deliveryCost != null || summary?.deliveryDiscount != null) {
     // eBay reports the gross order delivery cost and a signed discount.
-    const gross = shippingCents(summary.deliveryCost);
-    const discount = summary.deliveryDiscount == null ? 0 : shippingCents(summary.deliveryDiscount);
+    const gross = usdCents(summary.deliveryCost);
+    const discount = summary.deliveryDiscount == null ? 0 : usdCents(summary.deliveryDiscount);
     if (gross < 0 || discount > 0 || gross + discount < 0) return deny('ORDER_READ_FAILED');
     cents = gross + discount;
   } else {
@@ -160,8 +169,8 @@ function buyerShippingCharge(
     for (const item of order.lineItems) {
       const delivery = item.deliveryCost;
       if (delivery == null) continue;
-      const gross = shippingCents(delivery.shippingCost);
-      const discount = delivery.discountAmount == null ? 0 : Math.abs(shippingCents(delivery.discountAmount));
+      const gross = usdCents(delivery.shippingCost);
+      const discount = delivery.discountAmount == null ? 0 : Math.abs(usdCents(delivery.discountAmount));
       if (gross < discount) return deny('ORDER_READ_FAILED');
       cents += gross - discount;
     }
@@ -172,10 +181,45 @@ function buyerShippingCharge(
     || lines.some((line) => line.cost !== null && line.cost.currency !== 'USD')) {
     return deny('ORDER_READ_FAILED');
   }
-  return Object.freeze({
-    value: `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`,
-    currency: 'USD',
-  });
+  return usd(cents);
+}
+
+// Only a fresh PAID order supplies a receipt. eBay prices cover a whole
+// line, whereas Shopify priceSet is per unit. Split a penny remainder into
+// two unit prices without changing the total quantity or rounding the sale.
+function paidOrderPricing(
+  order: Record<string, any>,
+  lines: readonly PolledEbayOrderLineItem[],
+  shipping: FetchedEbayOrder['shippingCharge'],
+) {
+  const summary = asRecord(order.pricingSummary);
+  let gross = 0;
+  let net = 0;
+  const pricedLines: PolledEbayOrderLineItem[] = [];
+  for (const [index, line] of lines.entries()) {
+    const item = order.lineItems[index];
+    const original = usdCents(item.lineItemCost);
+    const price = item.discountedLineItemCost == null ? original : usdCents(item.discountedLineItemCost);
+    if (price < 0 || price > original || !Number.isSafeInteger(line.quantity)) return deny('ORDER_READ_FAILED');
+    gross += original;
+    net += price;
+    const unit = Math.floor(price / line.quantity);
+    const extra = price % line.quantity;
+    pricedLines.push(Object.freeze({ ...line, quantity: line.quantity - extra, cost: usd(unit) }));
+    if (extra) pricedLines.push(Object.freeze({ ...line, quantity: extra, cost: usd(unit + 1) }));
+  }
+
+  // Never book marketplace tax or fees from the buyer total. Reject
+  // unexplained reductions rather than recording a larger payment.
+  const amount = net + (shipping ? usdCents(shipping) : 0);
+  if (!lines.length || !Number.isSafeInteger(gross) || amount <= 0
+    || amount > usdCents(summary.total)
+    || (summary.priceSubtotal != null && usdCents(summary.priceSubtotal) !== gross)
+    || (summary.priceDiscount != null && usdCents(summary.priceDiscount) !== net - gross)
+    || (summary.adjustment != null && usdCents(summary.adjustment) !== 0)) {
+    return deny('ORDER_READ_FAILED');
+  }
+  return { lineItems: Object.freeze(pricedLines), paidAmount: usd(amount) };
 }
 
 /**
@@ -230,14 +274,19 @@ function extractOrder(raw: unknown, includeShipping: boolean): FetchedEbayOrder 
     }
   }
 
+  const paymentStatus = safeText(record.orderPaymentStatus ?? 'UNKNOWN', 64);
+  const shippingCharge = includeShipping ? buyerShippingCharge(record, lineItems) : null;
+  const pricing = includeShipping && paymentStatus === 'PAID'
+    ? paidOrderPricing(record, lineItems, shippingCharge)
+    : { lineItems: Object.freeze(lineItems), paidAmount: null };
   return Object.freeze({
     orderId,
     creationDateUtc: canonicalUtc(record.creationDate),
     fulfillmentStatus: safeText(record.orderFulfillmentStatus ?? 'UNKNOWN', 64),
-    paymentStatus: safeText(record.orderPaymentStatus ?? 'UNKNOWN', 64),
+    paymentStatus,
     total: money(record.pricingSummary?.total),
-    shippingCharge: includeShipping ? buyerShippingCharge(record, lineItems) : null,
-    lineItems: Object.freeze(lineItems),
+    shippingCharge,
+    ...pricing,
     shippingPassthrough,
   });
 }

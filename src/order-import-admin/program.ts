@@ -1074,7 +1074,16 @@ export function buildOrderImportAdminProgram(
               cost: line.cost === null ? null : { ...line.cost },
             });
           }
-          const financialStatus = fresh.paymentStatus === 'PAID' ? 'PAID' : 'PENDING';
+          // Record the completed external sale inside the only orderCreate.
+          // Shopify derives paid status from it. Never capture or mark paid later.
+          const payment = fresh.paidAmount === null ? { financialStatus: 'PENDING' } : {
+            transactions: [{
+              gateway: 'ebay',
+              kind: 'SALE',
+              status: 'SUCCESS',
+              amountSet: { shopMoney: { amount: fresh.paidAmount.value, currencyCode: fresh.paidAmount.currency } },
+            }],
+          };
           const charge = fresh.shippingCharge;
           const shippingLines = charge === null ? [] : [{
             title: 'eBay shipping',
@@ -1109,7 +1118,7 @@ export function buildOrderImportAdminProgram(
             ],
             sourceName: 'ebay',
             sourceIdentifier: orderId,
-            financialStatus,
+            ...payment,
           };
           const shipping = fresh.shippingPassthrough;
           if (shipping !== null) {
@@ -1134,12 +1143,12 @@ export function buildOrderImportAdminProgram(
           // The desired-state evidence digest deliberately covers only the
           // non-PII manifest: order id, tag, resolved lines, status, totals.
           const manifestDigest = sha256Digest({
-            schemaVersion: 3,
+            schemaVersion: 4,
             type: 'order_import_manifest',
             shippingLines,
             orderId,
             tag,
-            financialStatus,
+            ...payment,
             sourceName: 'ebay',
             sourceIdentifier: orderId,
             total: fresh.total,

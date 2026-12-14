@@ -610,7 +610,7 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ### 2026-12-14 order import investigation
 
-Production `7068ecab` omitted buyer-paid delivery from Shopify order creation. The local correction is covered by the [order import fixtures](src/order-import-admin/__tests__/order-import-admin.test.ts). After deployment, verify the next naturally imported paid-shipping order against eBay. Never replay an existing order for verification.
+Railway reported `a4f6294c` with buyer-paid delivery on new imports. A Shopify read showed that prior ProductPipeline orders could say Paid with zero received and no transaction. Earlier Marketplace Connect examples carried an `ebay` successful sale. The operator authorized payment recording for new orders only. The [order import fixtures](src/order-import-admin/__tests__/order-import-admin.test.ts) cover the change. Verify the next natural paid order against eBay, including shipping when charged. Never replay an existing order for verification.
 
 ### 2026-11-30 handoff
 
@@ -884,3 +884,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L144 (2026-12-01, fulfillment policy is part of the create approval).** New US listings use `297085894011` at $100 USD or less and `300881104011` above $100. Select from the exact price included in the approved manifest so single-item and batch publishing agree. Reconcile older jobs against their recorded approval digest and keep their prior intent eligible for replay detection when a revised policy would change the manifest digest.
 
 - **L145 (2026-12-14, buyer-paid delivery).** Shopify requires a separate order-level `shippingLines` price even when items require shipping and an address is present. The [eBay Fulfillment schema](https://developer.ebay.com/api-docs/master/sell/fulfillment/openapi/3/sell_fulfillment_v1_oas3.json) defines delivery cost before discounts and a signed delivery discount. The order total can also include taxes and fees. Financial status and recorded payment transactions are separate.
+
+- **L146 (2026-12-14, eBay payment recording).** A Shopify Paid badge alone does not prove a recorded transaction. Include an external sale inside the existing single order creation request for fresh paid orders. Match the net item and shipping prices actually sent. eBay line cost includes the entire quantity and its buyer total can include marketplace tax. Verify the transaction, received amount and outstanding balance separately. No historical payment writes or reimports.
