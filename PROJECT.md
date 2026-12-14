@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-14: End a sold-out eBay listing that is still live at 0 available (incident #282)
+
+The `align-sweep --end-at-zero` sell-out sweep skipped `6895C002-U962` (listing `147729314492`) as no drift because eBay already reported 0 available while the listing remained live, then remembered that 0 so webhook sweeps never looked again. Under `--end-at-zero`, a listing at Shopify 0 whose fresh eBay detail read is still active is now ended through the unchanged ceremony spine, and suspected-only runs always read such rows. Ended listings and positive quantities keep the no-drift skip. Files: `src/price-inventory-admin/manifest.ts`, `src/price-inventory-admin/program.ts` (protected; needs human merge), regression tests in `src/price-inventory-admin/__tests__/trading-align.test.ts`. Brain L145. Checks: `npx tsc --noEmit` clean; `npx vitest run` 1368 passed, 9 failed (all known-environmental `src/credential-admin`, L6). No provider calls were made.
+
 ### 2026-12-01: Select the fulfillment policy by eBay listing price
 
 New eBay listings priced at $100 USD or less use fulfillment policy `297085894011`. Prices above $100 use `300881104011`. Preflight and dispatch bind the selected policy to the exact Shopify price in the publish manifest. Reconciliation still verifies older jobs against their original approval digest.

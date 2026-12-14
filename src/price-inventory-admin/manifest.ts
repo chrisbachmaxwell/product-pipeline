@@ -341,6 +341,29 @@ function isSameAlignedValue(
 }
 
 /**
+ * Incident #282: eBay's "0 available" is not "ended". A listing can stay
+ * live at 0 (the out-of-stock option keeps it in the active list -- L141
+ * saw OUT_OF_STOCK listings in production), and L64 proved a reported 0 on
+ * the Inventory model can leave the listing buyable. Treating Shopify 0 ==
+ * eBay 0 as "no drift" skipped the listing silently (skippedNoDrift, no
+ * skip code), recorded a 0 belief that kept it out of every suspected-only
+ * sweep, and left it live while the watchdog paged OVERSELL_EXPOSURE.
+ *
+ * True only for a quantity target whose Shopify source is exactly 0 and
+ * whose fresh eBay detail read proves the listing is still ACTIVE. Anything
+ * else (ended, unread, a positive quantity) keeps the no-drift skip.
+ */
+function isLiveListingAtZero(
+  basis: ListingDraftBasis,
+  field: AlignmentField,
+  after: string,
+): boolean {
+  return field === 'quantity'
+    && after === '0'
+    && basis.workspace?.ebayDetail?.actual.lifecycle.active === true;
+}
+
+/**
  * Derive the deterministic alignment manifest from one fresh workspace
  * basis: before = current eBay observed value, after = Shopify source value.
  * Fails closed on an unmanaged or partially-bound target, a missing or
@@ -350,6 +373,12 @@ function isSameAlignedValue(
 export function deriveAlignmentManifest(input: {
   basis: ListingDraftBasis;
   field: AlignmentField;
+  /**
+   * Sell-out policy (`--end-at-zero`): a listing that is still LIVE while
+   * Shopify is at 0 must be ended even when eBay already reports 0
+   * available. See {@link isLiveListingAtZero}.
+   */
+  endLiveAtZero?: boolean;
 }): DerivedAlignmentManifest {
   const { basis, field } = input;
   if (!ALIGNMENT_FIELDS.includes(field)) deny('PLAN_FIELD_INVALID');
@@ -358,7 +387,12 @@ export function deriveAlignmentManifest(input: {
   if (after === null) return deny('PLAN_SOURCE_VALUE_INVALID');
   assertValidAfterValue(field, after);
   const before = basis.observed[field];
-  if (isSameAlignedValue(field, before, after)) deny('PLAN_NO_DRIFT');
+  if (isSameAlignedValue(field, before, after)) {
+    if (input.endLiveAtZero === true && isLiveListingAtZero(basis, field, after)) {
+      return buildManifest({ identity: basis.identity, field, before, after });
+    }
+    deny('PLAN_NO_DRIFT');
+  }
   // L105: a Trading price drop to or below a Best Offer floor must lower that
   // floor in the same revise, or eBay refuses it (23004) on every sweep. The
   // Inventory-model bulk price call cannot carry offer terms, so that model
