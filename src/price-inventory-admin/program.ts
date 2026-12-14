@@ -165,6 +165,8 @@ type ExactTargetOptions = {
   listingId: string;
   offerId: string;
   field: string;
+  /** align-sweep --end-at-zero only: END a still-live listing at 0 (#282). */
+  endLiveAtZero?: boolean;
 };
 
 type DerivedTarget = {
@@ -214,7 +216,9 @@ async function deriveExactTarget(
   const workspaceDto = await readWorkspace(options.catalogId);
   const basis = deriveListingDraftBasis(workspaceDto);
   assertExactTarget(basis, options);
-  const derived = deriveAlignmentManifest({ basis, field });
+  const derived = deriveAlignmentManifest({
+    basis, field, endLiveAtZero: options.endLiveAtZero === true,
+  });
   return { basis, field, derived };
 }
 
@@ -1277,6 +1281,12 @@ export function buildPriceInventoryAdminProgram(
           const remembered = beliefs?.all() ?? new Map();
           const candidates = options.suspectedOnly
             ? active.filter((row) => {
+              // Incident #282: a LIVE listing whose Shopify stock is 0 is
+              // always worth a read under the sell-out policy. Before the
+              // fix a no-drift 0 recorded a 0 belief, which hid exactly
+              // that still-live listing from every later suspected-only run.
+              if (options.endAtZero && row.shopify?.available != null
+                && row.shopify.available <= 0) return true;
               const belief = remembered.get(row.ebay.sku as string);
               if (!belief) return true; // never observed — must look
               if (belief.listingId !== row.ebay.listingId) return true; // relisted
@@ -1299,6 +1309,9 @@ export function buildPriceInventoryAdminProgram(
               listingId: row.ebay.listingId as string,
               offerId: row.ebay.offerId ?? 'none',
               field,
+              // Incident #282: under the sell-out policy a listing still live
+              // at Shopify 0 is ended even when eBay already reports 0.
+              endLiveAtZero: options.endAtZero === true,
             };
             let target: Awaited<ReturnType<typeof deriveExactTarget>>;
             try {

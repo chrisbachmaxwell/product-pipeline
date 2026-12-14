@@ -696,6 +696,90 @@ describe('trading-model price/inventory alignment dispatch', () => {
     expect(world.exitCodes).not.toContain(1);
   });
 
+  describe('incident #282: a listing still live while eBay already reports 0 available', () => {
+    const sweepArgs = (world: TradingWorld, extra: string[]): string[] => ['align-sweep',
+      '--migration-store', world.migrationDatabasePath,
+      '--confirm-scope', deriveScopeKey(MIGRATION_SCOPE),
+      '--field', 'quantity', '--confirm-sweep', ...extra,
+    ];
+
+    it('ends it under --end-at-zero instead of skipping it as no drift', async () => {
+      // 6895C002-U962 / 147729314492: Shopify 0, eBay detail ACTIVE with 0
+      // available (out-of-stock listing). Shopify 0 == eBay 0 was counted
+      // skippedNoDrift with no skip code, and the listing was never ended.
+      const world = createTradingWorld();
+      await world.run(establishArguments('inventory', world.migrationDatabasePath));
+      world.setWorkspace(tradingWorkspace({ shopifyAvailable: 0, ebayQuantity: 0 }));
+
+      await world.run(sweepArgs(world, ['--end-at-zero']));
+      const summary = lastJson(world.stdout);
+      expect(summary).toMatchObject({ status: 'swept', aligned: 1, skippedNoDrift: 0, failed: 0 });
+      expect((summary.results as Array<Record<string, unknown>>)[0]).toMatchObject({
+        sku: SKU, dispatchMode: 'ended_at_zero', resolution: 'resolved_existing',
+        providerDispatchReported: true,
+      });
+      expect(world.requests).toHaveLength(1);
+      expect(world.requests[0]!.headers['X-EBAY-API-CALL-NAME']).toBe('EndFixedPriceItem');
+      expect(world.requests[0]!.body).toContain(`<ItemID>${LISTING_ID}</ItemID>`);
+      expect(world.exitCodes).not.toContain(1);
+
+      // Once ended, the next sweep has nothing to do and writes nothing.
+      await world.run(sweepArgs(world, ['--end-at-zero']));
+      expect(lastJson(world.stdout)).toMatchObject({ aligned: 0, skippedNoDrift: 1, failed: 0 });
+      expect(world.requests).toHaveLength(1);
+    });
+
+    it('selects it in a suspected-only run even when a 0 belief is remembered', async () => {
+      // Before the fix the no-drift skip recorded belief 0 == Shopify 0, so
+      // every webhook (suspected-only) sweep filtered the listing out.
+      const world = createTradingWorld();
+      const beliefPath = path.join(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'zero-live-beliefs-')), 'beliefs.sqlite',
+      );
+      await world.run(establishArguments('inventory', world.migrationDatabasePath));
+      const beliefs = openQuantityBeliefStore(beliefPath);
+      beliefs.record({
+        sku: SKU, listingId: LISTING_ID, quantity: 0,
+        source: 'observed_no_drift', observedAtUtc: '2026-12-14T16:00:00.000Z',
+      });
+      beliefs.close();
+      world.setWorkspace(tradingWorkspace({ shopifyAvailable: 0, ebayQuantity: 0 }));
+
+      await world.run(sweepArgs(world, [
+        '--end-at-zero', '--suspected-only', '--belief-store', beliefPath,
+      ]));
+      expect(lastJson(world.stdout)).toMatchObject({
+        status: 'swept', candidates: 1, aligned: 1, failed: 0,
+      });
+      expect(world.requests.map((request) => request.headers['X-EBAY-API-CALL-NAME']))
+        .toEqual(['EndFixedPriceItem']);
+    });
+
+    it('still skips as no drift without --end-at-zero, or when eBay shows it already ended', async () => {
+      const world = createTradingWorld();
+      await world.run(establishArguments('inventory', world.migrationDatabasePath));
+      world.setWorkspace(tradingWorkspace({ shopifyAvailable: 0, ebayQuantity: 0 }));
+      await world.run(sweepArgs(world, []));
+      expect(lastJson(world.stdout)).toMatchObject({ aligned: 0, skippedNoDrift: 1, failed: 0 });
+
+      // A catalog that lags the end: the fresh detail read says not active.
+      const ended = JSON.parse(JSON.stringify(
+        tradingWorkspace({ shopifyAvailable: 0, ebayQuantity: 0 }),
+      )) as ListingWorkspaceDto;
+      (ended.ebayDetail!.actual.lifecycle as { status: string; active: boolean }).status = 'COMPLETED';
+      (ended.ebayDetail!.actual.lifecycle as { status: string; active: boolean }).active = false;
+      world.setWorkspace(ended);
+      await world.run(sweepArgs(world, ['--end-at-zero']));
+      expect(lastJson(world.stdout)).toMatchObject({ aligned: 0, skippedNoDrift: 1, failed: 0 });
+
+      // A positive Shopify quantity equal to eBay's is ordinary no drift.
+      world.setWorkspace(tradingWorkspace({ shopifyAvailable: 1, ebayQuantity: 1 }));
+      await world.run(sweepArgs(world, ['--end-at-zero']));
+      expect(lastJson(world.stdout)).toMatchObject({ aligned: 0, skippedNoDrift: 1, failed: 0 });
+      expect(world.requests).toHaveLength(0);
+    });
+  });
+
   it('withdraws an Inventory-model offer at quantity zero under --end-at-zero (L64)', async () => {
     // The 2026-09-13 oversell: end-at-zero routed inventory-model targets
     // into a quantity-0 offer update this account cannot honor, so the
