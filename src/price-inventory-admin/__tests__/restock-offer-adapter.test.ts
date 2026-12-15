@@ -57,6 +57,75 @@ describe('retained inventory offer verification', () => {
     expect(calls[0]!.init.body).toBeUndefined();
   });
 
+  it('rechecks the US offer for missing history, then reads only the exact ID for missing terms', async () => {
+    const summary = { ...offer, pricingSummary: undefined, format: undefined };
+    const { adapter, calls } = fixture(
+      { ...page({ ...summary, listing: undefined }), limit: 100, size: 1 },
+      page(summary),
+      { ...offer, listing: undefined, pricingSummary: { price: { value: '129.9000', currency: 'USD' } } },
+    );
+    await adapter.verifyRestockOffer(ended);
+    expect(calls.map(c => [c.init.method, c.url.split('/v1/')[1]])).toEqual([
+      ['GET', 'offer?sku=CAN2470-U300&limit=25&offset=0'],
+      ['GET', 'offer?sku=CAN2470-U300&marketplace_id=EBAY_US&limit=25&offset=0'],
+      ['GET', 'offer/558800112233'],
+    ]);
+  });
+
+  it('does not infer a previous listing if none of the live reads proves it', async () => {
+    const absent = { ...offer, listing: undefined };
+    const { adapter } = fixture(page(absent), page(absent), absent);
+    await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject({ reason: 'RESTOCK_OFFER_HISTORY' });
+  });
+
+  it('rejects partial evidence and contradictions instead of combining different listings', async () => {
+    const partial = { ...offer, pricingSummary: undefined };
+    for (const [detail, reason] of [
+      [{ ...offer, sku: 'OTHER' }, 'RESTOCK_OFFER_IDENTITY'],
+      [{ ...offer, offerId: '333' }, 'RESTOCK_OFFER_IDENTITY'],
+      [{ ...offer, listing: { ...offer.listing, listingId: '333' } }, 'RESTOCK_OFFER_HISTORY'],
+      [{ ...offer, listing: { ...offer.listing, listingOnHold: true } }, 'RESTOCK_OFFER_HOLD'],
+      [{ ...offer, status: 'PUBLISHED' }, 'RESTOCK_OFFER_STATUS'],
+      [{ ...offer, format: 'AUCTION' }, 'RESTOCK_OFFER_FORMAT'],
+      [partial, 'RESTOCK_PRICE_MISSING'],
+    ] as const) {
+      const { adapter, calls } = fixture(page(partial), detail);
+      await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject({ reason });
+      expect(calls).toHaveLength(2);
+    }
+    const scoped = fixture(page({ ...offer, listing: null }), page({ ...offer, offerId: '123' }));
+    await expect(scoped.adapter.verifyRestockOffer(ended)).rejects.toMatchObject({ reason: 'RESTOCK_OFFER_IDENTITY' });
+    expect(scoped.calls).toHaveLength(2);
+  });
+
+  it('accepts exact cents and positive page capacity without rounding or ignoring an actual difference', async () => {
+    const priced = (value: string) => ({ ...page({
+      ...offer, pricingSummary: { price: { value, currency: 'USD' } },
+      listing: { ...offer.listing, soldQuantity: '1' },
+    }), size: 1, limit: 1 });
+    const { adapter, calls } = fixture(priced('129.90000000'), priced('129.90001'), priced('129.910'));
+    await adapter.verifyRestockOffer(ended);
+    await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject({ reason: 'RESTOCK_PRICE_MISSING' });
+    await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject({
+      reason: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 12991,
+    });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('does not fall back after a refusal, ambiguous SKU, or incomplete page', async () => {
+    for (const [result, reason] of [
+      [new Response('private', { status: 401 }), 'RESTOCK_EBAY_AUTH'],
+      [new Response('private', { status: 429 }), 'RESTOCK_EBAY_BUSY'],
+      [{ ...page(offer), warnings: [{ message: 'private' }] }, 'RESTOCK_EBAY_WARNING'],
+      [{ ...page(offer), total: 2 }, 'RESTOCK_OFFER_COUNT'],
+      [{ ...page(offer), next: 'private' }, 'RESTOCK_OFFER_COUNT'],
+    ] as const) {
+      const { adapter, calls } = fixture(result, offer);
+      await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject({ ...failedRead, reason });
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   it('rejects malformed Shopify targets and impossible lifecycle combinations before reading', async () => {
     const { adapter, calls } = fixture();
     for (const bad of [

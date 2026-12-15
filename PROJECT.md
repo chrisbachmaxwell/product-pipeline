@@ -346,6 +346,12 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-15: Verify incomplete eBay offer responses before relisting
+
+A retained, ended offer failed ProductPipeline’s second check with a generic message. The initial SKU search must still prove there is only one offer. The inventory CLI checks the US listing history when omitted and reads that exact offer ID for missing details. It rejects conflicting identities, statuses, holds and actual price differences. A different valid page capacity or extra zeros on a USD amount no longer prevent verification. Specific messages identify why a relist stopped. A confirmed refusal before any write allows a fresh review after a successful read-only status check. Unknown outcomes remain locked.
+
+Tests cover sparse and contradictory replies, price differences, incomplete updates, read-only refresh and an eBay relist under a new item number. The original eBay response was unavailable, so the exact field that stopped the first live attempt is unknown.
+
 ### 2026-12-15: Relist a retained eBay offer after a cancellation
 
 A signed-in operator can confirm **Relist on eBay** on a restocked item even when eBay ended the listing and the inventory sweep has no record of ending it. The existing Publish endpoint accepts a distinct single-offer approval. The armed inventory CLI recaptures both catalogs, checks ownership, stock, price, SKU, offer and listing history, and verifies the active offer and quantities after dispatch. Published out-of-stock offers need a quantity update only. Unpublished historical offers need a verified quantity update followed by publication of that same offer. A prior unresolved attempt blocks another write across users and restarts. Scheduled cleanup skips retained restock candidates. No order or refund processing changed.

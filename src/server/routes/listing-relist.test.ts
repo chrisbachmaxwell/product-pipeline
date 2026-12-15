@@ -164,6 +164,8 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
   it('keeps missing, stale, malformed and unknown replies pending and never replays them', async () => {
     for (const json of [
       null, { status: 'pending' }, { status: 'denied', code: 'PRIVATE_ERROR' },
+      { status: 'pending', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 15900 },
+      { status: 'denied', code: 'RESTOCK_UNKNOWN', ebayPriceCents: 15900 },
       { ...verified, command: 'align-sweep' }, { ...verified, sku: 'OLD-U001' },
       { ...verified, offerId: '3333' }, { ...verified, listingId: 'unknown' },
     ]) {
@@ -196,6 +198,61 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
       const result = await h.request();
       expect(result).toEqual({ status: 409, body: { code, error: expect.any(String) } });
       expect(JSON.stringify(result.body)).not.toContain('private detail');
+      expect(h.runStep).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    ['RESTOCK_READ_FAILED', 'read the eBay offer'],
+    ['RESTOCK_EBAY_AUTH', 'eBay connection'],
+    ['RESTOCK_EBAY_BUSY', 'Wait a few minutes'],
+    ['RESTOCK_EBAY_WARNING', 'returned a warning'],
+    ['RESTOCK_OFFER_COUNT', 'exactly one eBay offer'],
+    ['RESTOCK_OFFER_IDENTITY', 'matched to this SKU'],
+    ['RESTOCK_OFFER_HISTORY', 'previous eBay listing ID'],
+    ['RESTOCK_OFFER_STATUS', 'already live'],
+    ['RESTOCK_OFFER_FORMAT', 'fixed-price offer'],
+    ['RESTOCK_OFFER_HOLD', 'restrictions'],
+    ['RESTOCK_PRICE_MISSING', 'valid USD price'],
+    ['RESTOCK_PRICE_CHANGED', 'differs from Shopify'],
+    ['RESTOCK_OFFER_STOCK', 'available quantity'],
+  ])('explains the pre-dispatch refusal %s without exposing provider text', async (code, guidance) => {
+    const h = harness();
+    h.runStep.mockResolvedValue({ json: {
+      status: 'denied', code, message: 'private detail', error: 'private error',
+      ...(code === 'RESTOCK_PRICE_CHANGED' ? {} : { ebayPriceCents: 15900 }),
+    } });
+    const result = await h.request();
+    expect(result).toEqual({ status: 409, body: { code, error: expect.stringContaining(guidance) } });
+    expect(result.body.error).toContain('No relist was sent.');
+    expect(result.body.error).not.toMatch(/private|\$/u);
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows verified eBay cents beside the price from the approved Shopify target only', async () => {
+    const h = harness();
+    h.runStep.mockResolvedValue({ json: {
+      status: 'denied', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 12005,
+      shopifyPrice: 'private', message: 'private detail',
+    } });
+    expect(await h.request({ ...target, price: '185.1' })).toEqual({
+      status: 409,
+      body: {
+        code: 'RESTOCK_PRICE_CHANGED',
+        error: 'No relist was sent. The eBay offer is $120.05 and Shopify is $185.10. Review both prices before relisting.',
+      },
+    });
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not quote malformed, out-of-range or contradictory price evidence', async () => {
+    for (const ebayPriceCents of [null, '12345', {}, true, 0, -1, 12.5, NaN, Infinity, 1e12, 18515]) {
+      const h = harness();
+      h.runStep.mockResolvedValue({ json: { status: 'denied', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents } });
+      const result = await h.request();
+      expect(result.status).toBe(409);
+      expect(result.body.error).not.toContain('$');
+      if (ebayPriceCents === 18515) expect(result.body.error).toContain('inconsistent');
       expect(h.runStep).toHaveBeenCalledTimes(1);
     }
   });

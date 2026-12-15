@@ -26,6 +26,13 @@ async function refreshedToken(): Promise<string> {
   throw new Error(SESSION_HELP);
 }
 
+/** Keep status and code separate from the message for action-specific decisions. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+  }
+}
+
 class ApiClient {
   private baseUrl = '/api';
 
@@ -67,7 +74,8 @@ class ApiClient {
       const detail = typeof body?.code === 'string'
         ? ` (${body.code}${typeof body.field === 'string' ? `: ${body.field}` : ''})`
         : '';
-      throw new Error(`${base}${detail}`);
+      throw new ApiError(`${base}${detail}`, response.status,
+        typeof body?.code === 'string' ? body.code : undefined);
     }
 
     return payload as T;

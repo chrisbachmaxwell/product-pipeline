@@ -96,6 +96,20 @@ export type PriceInventoryDispatchAdapter = Readonly<{
   publishOffer: (offerId: string) => Promise<string>;
 }> & Partial<RestockVerification>;
 
+// Only these bounded reasons cross the CLI boundary. Provider responses may
+// contain seller data and must never reach the UI, logs or attempt journal.
+type RestockRefusal =
+  | 'RESTOCK_READ_FAILED' | 'RESTOCK_EBAY_AUTH' | 'RESTOCK_EBAY_BUSY' | 'RESTOCK_EBAY_WARNING'
+  | 'RESTOCK_OFFER_COUNT' | 'RESTOCK_OFFER_IDENTITY' | 'RESTOCK_OFFER_HISTORY'
+  | 'RESTOCK_OFFER_STATUS' | 'RESTOCK_OFFER_FORMAT' | 'RESTOCK_OFFER_HOLD'
+  | 'RESTOCK_PRICE_MISSING' | 'RESTOCK_PRICE_CHANGED' | 'RESTOCK_OFFER_STOCK';
+
+export class RestockReadError extends AlignDispatchError {
+  constructor(readonly reason: RestockRefusal, readonly ebayPriceCents?: number) {
+    super('ALIGN_DISPATCH_READ_FAILED');
+  }
+}
+
 function readObject(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return deny('ALIGN_DISPATCH_READ_FAILED');
@@ -103,14 +117,18 @@ function readObject(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function usdCents(value: unknown): number | null {
+// eBay can return additional fractional zeroes. Never round a genuine
+// sub-cent value, parse exponent notation or change the approved payload.
+const PROVIDER_USD = /^[0-9]{1,10}(?:\.[0-9]{1,2}0{0,6})?$/u;
+
+function usdCents(value: unknown, grammar = PRICE_AMOUNT): number | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const price = value as Record<string, unknown>;
-  if (price.currency !== 'USD' || typeof price.value !== 'string' || !PRICE_AMOUNT.test(price.value)) {
+  if (price.currency !== 'USD' || typeof price.value !== 'string' || !grammar.test(price.value)) {
     return null;
   }
   const [dollars, cents = ''] = price.value.split('.');
-  const amount = Number(dollars) * 100 + Number(cents.padEnd(2, '0'));
+  const amount = Number(dollars) * 100 + Number(cents.slice(0, 2).padEnd(2, '0'));
   return amount > 0 ? amount : null;
 }
 
@@ -346,7 +364,9 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
 
   async function readRestockRecord(path: string): Promise<Record<string, unknown>> {
     const response = await boundedGetFrom('https://api.ebay.com/sell/inventory/v1/' + path);
-    if (response.status !== 200) return deny('ALIGN_DISPATCH_READ_FAILED');
+    if (response.status === 401 || response.status === 403) throw new RestockReadError('RESTOCK_EBAY_AUTH');
+    if (response.status === 429 || response.status >= 500) throw new RestockReadError('RESTOCK_EBAY_BUSY');
+    if (response.status !== 200) throw new RestockReadError('RESTOCK_READ_FAILED');
     let parsed: unknown;
     try {
       parsed = JSON.parse(response.text);
@@ -354,12 +374,29 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
       return deny('ALIGN_DISPATCH_READ_FAILED');
     }
     const record = readObject(parsed);
-    for (const issues of [record.errors, record.warnings]) {
-      if (issues !== undefined && (!Array.isArray(issues) || issues.length > 0)) {
-        return deny('ALIGN_DISPATCH_READ_FAILED');
-      }
+    if (record.errors !== undefined && (!Array.isArray(record.errors) || record.errors.length)) {
+      throw new RestockReadError('RESTOCK_READ_FAILED');
+    }
+    if (record.warnings !== undefined && (!Array.isArray(record.warnings) || record.warnings.length)) {
+      throw new RestockReadError('RESTOCK_EBAY_WARNING');
     }
     return record;
+  }
+
+  async function soleOffer(sku: string, usOnly = false): Promise<Record<string, unknown>> {
+    const path = 'offer?sku=' + encodeURIComponent(sku)
+      + (usOnly ? '&marketplace_id=EBAY_US' : '') + '&limit=25&offset=0';
+    const page = await readRestockRecord(path);
+    // limit is the page capacity, not the actual number of matches. The
+    // total, size, rows and absence of continuation establish uniqueness.
+    if (page.total !== 1 || !Array.isArray(page.offers) || page.offers.length !== 1
+      || (page.size !== undefined && page.size !== 1)
+      || (page.limit !== undefined && (!Number.isSafeInteger(page.limit) || Number(page.limit) < 1))
+      || (page.offset !== undefined && page.offset !== 0)
+      || page.next != null || page.prev != null || page.previous != null) {
+      throw new RestockReadError('RESTOCK_OFFER_COUNT');
+    }
+    return readObject(page.offers[0]);
   }
 
   async function verifyRestockState(
@@ -375,44 +412,73 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
       || typeof input.listingId !== 'string' || !EXACT_OFFER_ID.test(input.listingId)
       || (checkQuantity && (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity <= 0))
       || expectedCents === null) return deny('ALIGN_DISPATCH_TARGET_INVALID');
-    // Do not filter by marketplace or format. A second offer on the SKU
-    // could share the inventory item that this operation would adjust.
-    const page = await readRestockRecord('offer?sku=' + encodeURIComponent(input.sku) + '&limit=25&offset=0');
-    if (page.total !== 1 || !Array.isArray(page.offers) || page.offers.length !== 1
-      || (page.size !== undefined && page.size !== 1)
-      || (page.limit !== undefined && page.limit !== 25)
-      || (page.offset !== undefined && page.offset !== 0)
-      || page.next != null || page.prev != null || page.previous != null) {
-      return deny('ALIGN_DISPATCH_READ_FAILED');
-    }
-    const offer = readObject(page.offers[0]);
-    const listing = readObject(offer.listing);
-    if (offer.sku !== input.sku || offer.offerId !== input.offerId
-      || offer.marketplaceId !== 'EBAY_US' || offer.format !== 'FIXED_PRICE'
-      || offer.status !== status || listing.listingId !== input.listingId
-      || listing.listingStatus !== listingStatus
-      || (listing.listingOnHold !== undefined && listing.listingOnHold !== false)
-      || (listing.soldQuantity !== undefined && (typeof listing.soldQuantity !== 'number'
-        || !Number.isSafeInteger(listing.soldQuantity) || listing.soldQuantity < 0))
-      || usdCents(readObject(offer.pricingSummary).price) !== expectedCents) {
-      return deny('ALIGN_DISPATCH_READ_FAILED');
-    }
-    if (!checkQuantity) {
-      // A published OUT_OF_STOCK offer with available units may already
-      // be returning to sale. Never act on that contradictory observation.
-      if (status === 'PUBLISHED' && offer.availableQuantity !== undefined && offer.availableQuantity !== 0) {
-        return deny('ALIGN_DISPATCH_READ_FAILED');
+    // Some unpublished offers omit listing history in getOffers or lack
+    // terms present in getOffer. Supplement only missing fields. Every
+    // observation must identify this very same offer and agree with every
+    // supplied term. Never use an offer-ID read to bypass a duplicate SKU.
+    let historyVerified = false;
+    let formatVerified = false;
+    let priceVerified = false;
+    let quantityVerified = false;
+    function observe(offer: Record<string, unknown>): void {
+      if (offer.sku !== input.sku || offer.offerId !== input.offerId || offer.marketplaceId !== 'EBAY_US') {
+        throw new RestockReadError('RESTOCK_OFFER_IDENTITY');
       }
-      return;
+      if (offer.status !== status) throw new RestockReadError('RESTOCK_OFFER_STATUS');
+      if (offer.format !== undefined) {
+        if (offer.format !== 'FIXED_PRICE') throw new RestockReadError('RESTOCK_OFFER_FORMAT');
+        formatVerified = true;
+      }
+      if (offer.listing != null) {
+        const listing = readObject(offer.listing);
+        if (listing.listingId !== input.listingId) throw new RestockReadError('RESTOCK_OFFER_HISTORY');
+        if (listing.listingStatus !== listingStatus) throw new RestockReadError('RESTOCK_OFFER_STATUS');
+        if (listing.listingOnHold !== undefined && listing.listingOnHold !== false) {
+          throw new RestockReadError('RESTOCK_OFFER_HOLD');
+        }
+        const sold = listing.soldQuantity;
+        if (sold !== undefined && !(typeof sold === 'number' && Number.isSafeInteger(sold) && sold >= 0)
+          && !(typeof sold === 'string' && /^[0-9]{1,10}$/u.test(sold))) {
+          throw new RestockReadError('RESTOCK_OFFER_STOCK');
+        }
+        historyVerified = true;
+      } else if (status !== 'UNPUBLISHED') {
+        throw new RestockReadError('RESTOCK_OFFER_HISTORY');
+      }
+      const price = offer.pricingSummary == null ? null : readObject(offer.pricingSummary).price;
+      if (price != null) {
+        const cents = usdCents(price, PROVIDER_USD);
+        if (cents === null) throw new RestockReadError('RESTOCK_PRICE_MISSING');
+        if (cents !== expectedCents) throw new RestockReadError('RESTOCK_PRICE_CHANGED', cents);
+        priceVerified = true;
+      }
+      // availableQuantity is already net of prior sales in the Inventory API.
+      if (offer.availableQuantity !== undefined) {
+        if (checkQuantity ? offer.availableQuantity !== quantity
+          : status === 'PUBLISHED' && offer.availableQuantity !== 0) {
+          throw new RestockReadError('RESTOCK_OFFER_STOCK');
+        }
+        quantityVerified = true;
+      }
     }
-    // Inventory reports availableQuantity directly. Only Trading's total
-    // Quantity needs units sold subtracted. Verify both levels after the
-    // quantity change and again after the listing becomes active.
-    if (offer.availableQuantity !== quantity) return deny('ALIGN_DISPATCH_READ_FAILED');
+
+    observe(await soleOffer(input.sku));
+    if (!historyVerified) {
+      // Repeat the US catalog lookup that identified the historical listing.
+      observe(await soleOffer(input.sku, true));
+    }
+    if (!historyVerified || !formatVerified || !priceVerified || (checkQuantity && !quantityVerified)) {
+      observe(await readRestockRecord('offer/' + encodeURIComponent(input.offerId)));
+    }
+    if (!historyVerified) throw new RestockReadError('RESTOCK_OFFER_HISTORY');
+    if (!formatVerified) throw new RestockReadError('RESTOCK_OFFER_FORMAT');
+    if (!priceVerified) throw new RestockReadError('RESTOCK_PRICE_MISSING');
+    if (!checkQuantity) return;
+    if (!quantityVerified) throw new RestockReadError('RESTOCK_OFFER_STOCK');
     const item = await readRestockRecord('inventory_item/' + encodeURIComponent(input.sku));
     const shipTo = readObject(readObject(item.availability).shipToLocationAvailability);
     if (item.sku !== input.sku || shipTo.quantity !== quantity) {
-      return deny('ALIGN_DISPATCH_READ_FAILED');
+      throw new RestockReadError('RESTOCK_OFFER_STOCK');
     }
   }
 
