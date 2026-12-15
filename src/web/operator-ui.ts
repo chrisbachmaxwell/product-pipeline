@@ -406,6 +406,22 @@ export const verifiedListingImageUrl = (value: string | null): string | null => 
   }
 };
 
+export function publishProgressTitle(progress: {
+  totalReady: number;
+  currentSku: string | null;
+  maintenanceSku?: string | null;
+  items: readonly unknown[];
+}): string {
+  const { currentSku, maintenanceSku, items, totalReady } = progress;
+  // During a rolling update the older server can still send a maintenance
+  // SKU in currentSku before it knows how many items are ready.
+  const checking = maintenanceSku ?? (totalReady === 0 ? currentSku : null);
+  if (checking) return `Checking a previous eBay attempt — ${checking}`;
+  if (totalReady === 0) return 'Preparing the publish queue';
+  if (!currentSku || items.length >= totalReady) return `${items.length} of ${totalReady} items processed`;
+  return `Item ${items.length + 1} of ${totalReady} — ${currentSku}`;
+}
+
 /** "45s" / "3m 05s" since an ISO timestamp, for the live publish banner. */
 export const formatElapsed = (sinceUtc: string, nowMs: number = Date.now()): string => {
   const started = Date.parse(sinceUtc);

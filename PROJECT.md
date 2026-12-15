@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-15 — Separate publish progress from earlier attempts
+
+An archived, zero-stock item appeared as “Publishing 1 of 0” because scheduled cleanup and the ready queue shared a progress field. **Publish all ready** now processes ready items only. Scheduled runs retain the existing catalog-wide checks for unresolved attempts and leftover offers, with their own progress label. The two-check verification and fresh preflight for an approved ready item are unchanged.
+
 ### 2026-12-15 — Verify old unconfirmed eBay publishes in Shopify
 
 Incident #289 showed both lenses still blocked after #288. A regular check can prove that a listing exists but cannot close an absent attempt without explicit authority. **Publish all ready** now shows the eligible SKUs and asks the signed-in operator to confirm. Each approval binds the operator, variant, SKU, revision and prior job. Two distinct live checks must confirm no eBay listing, offer or inventory record before a new draft and preflight. The first check omits `--accept-absent`. Only the second can use it after at least an hour since dispatch. The same confirmation can resume an interrupted dispatch in the standalone CLI. No maintenance command, provider deletion, schema migration or change to scheduled approval is required. Skipped items now produce a warning banner.

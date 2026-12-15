@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-15 manual batch progress
+
+Shopify showed HASSTUB32-U001 archived at zero while both lens variants were active at one each. The old item appeared during the catalog maintenance pass before the ready count was computed. Manual batches now leave unrelated maintenance to scheduled runs. Tests cover both triggers, including the case where an archived SKU requires a scheduled check. The banner alone does not establish either lens’s eBay outcome.
+
 ### 2026-12-15 follow-up on unconfirmed listings
 
 The operator and incident #289 confirmed that the first post-#288 batch skipped CAN70210-U762 and 2187-U148 with the unconfirmed message. That response proves there was a prior job but does not establish eBay status. The new authenticated approval in Listings allows a second verification for exact attempts at least an hour old. An interrupted CLI can now record the missing transition to reconciliation after verifying the original attempt. Validate through the next operator run. Neither provider state nor the production command template was available from the public health endpoint.
@@ -900,3 +904,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L148 (2026-12-15, publish retries).** The API authentication middleware rejects unauthenticated requests before any handler runs. Only its exact 401 response permits a single retry with a fresh App Bridge token. A used draft needs separate proof. Read the dispatch ledger strictly, stop on read failure, and keep the recheck separate from cleanup because cleanup can delete eBay data. A new revision needs its own preflight. For individual publish, retain the digest returned by the approved save so a later edit cannot replace it.
 
 - **L149 (2026-12-15, incident #289).** Without explicit acceptance, even repeated live reads showing absence leave a create unresolved. The CLI reports `CREATED_STATE_NOT_YET_OBSERVED` in this case. Check the exact code in addition to null identifiers and the effect. Never add absence acceptance to the shared command. Confirm the exact old attempt with the operator, check twice with distinct runs, and verify that the ledger closed before creating a new revision. A crashed dispatch can remain in `dispatching` and requires an audited transition before resolution. Test both states against a real temporary ledger.
+
+- **L150 (2026-12-15, manual publish progress).** A catalog row can exist to track an old eBay offer even after Shopify archives the product. Reserve `currentSku` for actual ready items, use `maintenanceSku` for a scheduled check, and wait for the ready count before displaying a position. Keep old-attempt verification for an approved ready SKU separate from the broader scheduled recovery pass.

@@ -279,7 +279,7 @@ export function evaluateIncidentCandidates(input: {
         sku: create.sku,
         title: `A publish for ${create.sku} has been unresolved for over an hour`,
         detail: 'The create dispatched but never verified. Leftover eBay data may be '
-          + 'blocking the item; the next Publish All run attempts automatic recovery.',
+          + 'blocking the item. Scheduled runs check for leftover data. Use Publish all ready to review eligible attempts.',
       });
     }
   }

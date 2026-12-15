@@ -7,6 +7,7 @@ import type {
 } from './hooks/useAuthoritativeListings';
 import {
   formatElapsed,
+  publishProgressTitle,
   formatListingPrice,
   formatListingQuantity,
   formatVerifiedAt,
@@ -571,5 +572,24 @@ describe('formatElapsed', () => {
     expect(formatElapsed('2026-10-07T18:09:15Z', now)).toBe('45s');
     expect(formatElapsed('2026-10-07T18:06:55Z', now)).toBe('3m 05s');
     expect(formatElapsed('not a date', now)).toBe('');
+  });
+});
+
+
+describe('publish progress', () => {
+  it('separates loading and scheduled checks from the publish count, including an older server response', () => {
+    const loading = { items: [], totalReady: 0, currentSku: null };
+    expect(publishProgressTitle(loading)).toBe('Preparing the publish queue');
+    for (const status of [{ ...loading, maintenanceSku: 'HASSTUB32-U001' }, { ...loading, currentSku: 'HASSTUB32-U001' }]) {
+      expect(publishProgressTitle(status)).toBe('Checking a previous eBay attempt — HASSTUB32-U001');
+    }
+  });
+
+  it('only numbers items in the ready batch', () => {
+    expect(publishProgressTitle({ items: [], totalReady: 2, currentSku: 'CAN70210-U762' }))
+      .toBe('Item 1 of 2 — CAN70210-U762');
+    expect(publishProgressTitle({ items: [{}], totalReady: 2, currentSku: null })).toBe('1 of 2 items processed');
+    expect(publishProgressTitle({ items: [{}], totalReady: 2, currentSku: '2187-U148' }))
+      .toBe('Item 2 of 2 — 2187-U148');
   });
 });
