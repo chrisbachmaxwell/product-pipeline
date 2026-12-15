@@ -1,5 +1,6 @@
 import { deriveCondition } from '../shared/condition-tags.js';
 import { hasEbayHoldTag } from '../shared/ebay-hold-tag.js';
+import { parseRestockTarget, type RestockTarget } from '../shared/restock-offer.js';
 
 export type LiveListingStatus = 'active' | 'not_listed' | 'sold_out' | 'attention' | 'unknown';
 
@@ -160,6 +161,8 @@ export type LiveListingCatalogRow = Readonly<{
     unpublishedArtifactCount: number;
     /** Statuses observed on the exact-SKU Inventory offers, for operator review. */
     artifactOfferStates?: readonly string[];
+    /** An existing, inactive offer eligible for an operator-confirmed restock only. */
+    restockOffer?: Pick<RestockTarget, 'offerId' | 'listingId' | 'status' | 'listingStatus'>;
   }>;
   lifecycleStatus: LiveListingStatus;
   /**
@@ -409,6 +412,12 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     .filter((variant) => variant.sku !== ''
       && variant.productStatus.toUpperCase() !== 'ARCHIVED')
     .map((variant) => variant.sku));
+  // The exact restock command requires one visible catalog row for the SKU.
+  // An archived twin with stock is still visible even without an eBay join.
+  const stockedArchivedSkus = new Set(input.shopifyVariants
+    .filter((variant) => variant.productStatus.toUpperCase() === 'ARCHIVED'
+      && variant.available !== null && variant.available > 0)
+    .map((variant) => variant.sku));
   const nearShopify = nearCollisionSkus(input.shopifyVariants);
   // Incident #196 (L104): SKU-ambiguity flags exist so a write never picks
   // the wrong Shopify twin. When EVERY sellable Shopify holder of a SKU
@@ -444,7 +453,8 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     ebaySkuValues,
   );
   const activeBySku = groupBy(input.ebayActiveListings, (value) => value.sku);
-  const activeListingIds = new Set(input.ebayActiveListings.map((value) => value.listingId));
+  const activeByListingId = groupBy(input.ebayActiveListings, (value) => value.listingId);
+  const offersByListingId = groupBy(input.ebayOffers, (value) => value.listingId ?? '');
   const inventoryBySku = groupBy(input.ebayInventoryItems, (value) => value.sku);
   const offersBySku = groupBy(input.ebayOffers, (value) => value.sku);
 
@@ -499,7 +509,35 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
       && inventoryItems.length === 1 && storedOffer !== undefined
       && (providerShowsSoldOut || providerShowsEnded)
       && storedOffer.listingId !== null && /^[0-9]{1,19}$/u.test(storedOffer.listingId)
-      && !activeListingIds.has(storedOffer.listingId);
+      && !activeByListingId.has(storedOffer.listingId);
+
+    // A cancellation and a manual end can look identical. Retain the normal
+    // attention state and block new creates. Only an operator can approve use
+    // of this exact prior offer, subject to a fresh check before dispatch.
+    const heldFromEbay = hasEbayHoldTag(variant.productTags);
+    let restockOffer: LiveListingCatalogRow['ebay']['restockOffer'];
+    const target = variant.productStatus === 'ACTIVE' && !heldFromEbay && reasons.size === 0
+      && !stockedArchivedSkus.has(variant.sku)
+      && variant.price.currency === 'USD' && inventoryItems.length === 1 && storedOffer
+      ? parseRestockTarget({
+          ...storedOffer, catalogId: 'shopify-variant:' + variant.variantId,
+          quantity: variant.available, price: variant.price.amount,
+        })
+      : null;
+    if (target && offersByListingId.get(target.listingId)?.length === 1) {
+      const activeForId = activeByListingId.get(target.listingId);
+      // Trading may retain an out-of-stock listing in its active census.
+      // Only the very same published listing may be restored in place.
+      if ((!activeForId && activeMatches.length === 0)
+        || (target.status === 'PUBLISHED' && target.listingStatus === 'OUT_OF_STOCK'
+          && activeForId?.length === 1 && activeMatches.length === 1
+          && activeMatches[0]!.listingId === target.listingId)) {
+        restockOffer = Object.freeze({
+          offerId: target.offerId, listingId: target.listingId,
+          status: target.status, listingStatus: target.listingStatus,
+        });
+      }
+    }
 
     // A DRAFT or ARCHIVED product blocks nothing when it has exactly one
     // live eBay listing: the SKU join is exact and price/quantity are known,
@@ -576,7 +614,6 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     // a `ready` tag; that gate is gone, tags remain captured for future
     // use.) The one tag that DOES gate it is the operator's `no-ebay`
     // hold (2026-10-07): tagged products stay off eBay until untagged.
-    const heldFromEbay = hasEbayHoldTag(variant.productTags);
     const readyToList = !heldFromEbay
       && variant.productStatus.toUpperCase() === 'ACTIVE'
       && variant.available !== null && variant.available > 0
@@ -609,6 +646,7 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
         inventoryItemCount: inventoryItems.length,
         offerCount: offers.length,
         unpublishedArtifactCount,
+        ...(restockOffer ? { restockOffer } : {}),
         ...(retainedSoldOutOffer || reasons.has('ebay_unpublished_artifact') ? {
           artifactOfferStates: Object.freeze([...new Set(offers.map((offer) =>
             [offer.status ?? 'UNKNOWN', offer.listingStatus].filter(Boolean).join(' / ')))].sort()),
@@ -755,7 +793,7 @@ export function projectLiveListingCatalogPage(
   const projectedRows: readonly LiveListingCatalogRow[] = unknown
     ? Object.freeze(snapshot.rows.map((row) => Object.freeze({
         ...row,
-        ebay: Object.freeze({ ...row.ebay, state: 'unknown' as const }),
+        ebay: Object.freeze({ ...row.ebay, restockOffer: undefined, state: 'unknown' as const }),
         lifecycleStatus: 'unknown' as const,
         readyToList: false,
         audit: Object.freeze({

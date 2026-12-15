@@ -192,6 +192,76 @@ describe('live listing catalog truth reducer', () => {
       .toContainEqual(expect.objectContaining({ shopify: expect.anything(), lifecycleStatus: 'attention' }));
   });
 
+  describe('operator restock of an existing offer', () => {
+    const prior = offer({ offerId: '2101', status: 'UNPUBLISHED', listingStatus: 'ENDED' });
+    const restocked = { items: [item()], offers: [prior] };
+
+    it.each([
+      ['UNPUBLISHED', 'ENDED', false],
+      ['UNPUBLISHED', 'OUT_OF_STOCK', false],
+      ['PUBLISHED', 'OUT_OF_STOCK', false],
+      ['PUBLISHED', 'OUT_OF_STOCK', true],
+    ] as const)('binds %s / %s (Trading match %s) without enabling draft creation', (status, listingStatus, live) => {
+      const built = snapshot({
+        ...restocked, active: live ? [active()] : [], offers: [{ ...prior, status, listingStatus }],
+      });
+      expect(built.rows[0]).toMatchObject({
+        lifecycleStatus: 'attention', readyToList: false,
+        audit: { attentionReasons: ['ebay_unpublished_artifact'] },
+        ebay: {
+          offerId: live ? '2101' : null, listingId: live ? '100' : null,
+          restockOffer: { offerId: '2101', listingId: '100', status, listingStatus },
+        },
+      });
+      for (const refreshFailed of [false, true]) {
+        const page = projectLiveListingCatalogPage(built, {
+          limit: 10, offset: 0, refreshFailed,
+          nowEpochMs: Date.parse(observedAtUtc) + (refreshFailed ? 0 : 86_400_000),
+        });
+        expect(page.data[0]?.ebay.restockOffer).toBeUndefined();
+      }
+    });
+
+    it('excludes unavailable, held, ambiguous or invalid Shopify targets', () => {
+      for (const overrides of [
+        { productStatus: 'ARCHIVED' }, { productStatus: 'DRAFT' }, { productTags: ['no-ebay'] },
+        { available: 0 }, { available: null }, { available: Number.MAX_SAFE_INTEGER + 1 },
+        { price: { amount: '0.00', currency: 'USD' } },
+        { price: { amount: '1.023', currency: 'USD' } },
+        { price: { amount: '10', currency: 'CAD' } },
+      ]) {
+        expect(snapshot({ ...restocked, variants: [variant(overrides)] }).rows[0]?.ebay.restockOffer)
+          .toBeUndefined();
+      }
+      for (const sku of ['SAFE-SKU', 'safe-sku']) {
+        const variants = [variant(), variant({ sku, variantId: 'gid://shopify/ProductVariant/2' })];
+        expect(snapshot({ ...restocked, variants }).rows.some((row) => row.ebay.restockOffer)).toBe(false);
+      }
+      const archived = variant({ productStatus: 'ARCHIVED', variantId: 'gid://shopify/ProductVariant/2' });
+      expect(snapshot({ ...restocked, variants: [variant(), archived] }).rows[0]?.ebay.restockOffer).toBeUndefined();
+      expect(snapshot({ ...restocked, variants: [variant(), { ...archived, available: 0 }] })
+        .rows[0]?.ebay.restockOffer?.offerId).toBe('2101');
+    });
+
+    it('refuses drafts, unknown history, extra offers and conflicting listings on any SKU', () => {
+      const published = { ...prior, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' };
+      for (const data of [
+        { items: [] }, { offers: [] }, { offers: [{ ...prior, offerId: 'invalid' }] },
+        { offers: [{ ...prior, listingId: null, listingStatus: null }] },
+        { offers: [{ ...prior, listingId: 'bad' }] }, { offers: [{ ...prior, listingStatus: null }] },
+        { offers: [{ ...prior, status: 'PUBLISHED' }] },
+        { offers: [prior, offer({ offerId: '2102', listingId: '101' })] },
+        { offers: [prior, offer({ offerId: '2102', sku: 'OTHER' })] },
+        { active: [active()] }, { active: [active('100', 'OTHER')] },
+        { active: [active('101')], offers: [published] },
+        { active: [active(), active('100', 'OTHER')], offers: [published] },
+        { active: [active(), active('101')], offers: [published] },
+      ]) {
+        expect(snapshot({ ...restocked, ...data }).rows[0]?.ebay.restockOffer).toBeUndefined();
+      }
+    });
+  });
+
   it('marks missing, duplicate, nonactive, same-source, and cross-source near-collision SKUs attention', () => {
     const missing = snapshot({ variants: [variant({ sku: '   ' })] }).rows[0]!;
     expect(missing.audit.attentionReasons).toContain('shopify_sku_missing');

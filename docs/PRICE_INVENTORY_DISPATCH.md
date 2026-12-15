@@ -15,6 +15,19 @@ separate operator decision executed through the ceremony below, and no
 dispatch is possible at all until the ownership transfer ceremony has been
 completed for the specific responsibility (`price` or `inventory`).
 
+## Relisting after stock returns
+
+For a canceled eBay sale, verify the cancellation in Seller Hub and confirm that Shopify has returned the unit to available stock. Open **Listings**, search the SKU, choose **Relist**, and check the previous eBay listing, Shopify price and available quantity. Select **Relist on eBay** and then **Confirm relist** only if the item should be for sale again. An intentional end can look exactly like a cancellation.
+
+- The UI requires one active, stocked Shopify variant, one Inventory item and one former eBay offer with a unique historical listing ID. An unverified or conflicting listing stays blocked. Never use draft cleanup to restore a sale.
+- The existing Shopify-session-only `POST /api/listing-publish` accepts either a new draft or a single `restockOffer`. The latter requires `INVENTORY_SWEEP_ARGV` already armed for `align-sweep --field quantity --confirm-sweep --relist-on-restock` with the belief store. The server adds the confirmed target and an actor digest. This mode returns before any batch processing. No new writer endpoint or standing permission is required.
+- The standalone CLI rechecks the exact variant, active status, holds, SKU, offer ID, listing ID, statuses, stock and USD price. The offer must be fixed price and match Shopify. Inventory must have a verified single writer. Republishing also requires verified listing end/relist ownership. A published out-of-stock offer receives a quantity update. An unpublished ended or out-of-stock offer receives a quantity update and a fresh read before publication. eBay may assign a new listing ID.
+- **Verified** means eBay returned that exact offer as published and active with the expected listing ID, price, offer availability and inventory quantity. The UI catalog may take a few minutes to refresh. A lagging read can be checked again once. A write is never retried automatically.
+- **Unconfirmed** means check Seller Hub for the SKU and the CLI job and attempt in the operator audit before any further action. An unsettled attempt blocks another dispatch for the same target beyond approval expiry. Do not create a replacement, clear the offer or reset the job to retry.
+- The scheduled sweep requires a corresponding record of a previous automatic end. A canceled order by itself never issues an eBay write. This operation does not cancel, import, refund, edit or restock any Shopify order.
+
+The following sections document the original one-field CLI and its cutover procedure. The current server can also trigger already armed ceremonies as described above.
+
 ## The Marketplace Connect prerequisite — read this first
 
 **Marketplace Connect currently owns price and inventory sync in production.

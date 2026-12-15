@@ -1,7 +1,6 @@
 /**
  * Bounded eBay Inventory-API alignment adapter for the isolated
- * price/inventory operator CLI. It can reach exactly one resource path on
- * exactly one host with exactly one method: POST
+ * price/inventory operator CLI. Each alignment uses one POST to
  * `/sell/inventory/v1/bulk_update_price_quantity`, carrying exactly ONE
  * request entry for exactly one SKU and one offer. A price dispatch and a
  * quantity dispatch are structurally cross-contamination-proof: before the
@@ -11,8 +10,10 @@
  * fixed codes; no token, URL, payload, or provider body is ever thrown or
  * logged.
  *
- * This module is intentionally not imported by the server, webhooks,
- * schedulers, or any legacy sync path. Its single POST is reachable only
+ * Sell-out and restock also support exact offer withdrawal, publication
+ * and fresh GETs of the SKU's offers and inventory item. This module is
+ * intentionally not imported by the server, webhooks, schedulers, or any
+ * legacy sync path. Provider writes are reachable only
  * from the dispatch ceremony in `program.ts`, which requires a reserved
  * migration-store job under a live one-action approval before calling it.
  */
@@ -61,6 +62,20 @@ export type AlignQuantityInput = Readonly<{
   quantity: number;
 }>;
 
+type RestockTarget = AlignPriceInput & Readonly<{ listingId: string }>;
+export type RestockOfferInput = RestockTarget & Readonly<{
+  status: 'PUBLISHED' | 'UNPUBLISHED';
+  listingStatus: 'ENDED' | 'OUT_OF_STOCK';
+  /** Supply only after the quantity update to verify it before publishing. */
+  quantity?: number;
+}>;
+export type ActiveRestockInput = RestockTarget & Readonly<{ quantity: number }>;
+type RestockVerification = Readonly<{
+  verifyRestockOffer: (input: RestockOfferInput) => Promise<void>;
+  verifyActiveRestock: (input: ActiveRestockInput) => Promise<void>;
+}>;
+
+// Older alignment-only adapters cannot authorize a retained-offer restock.
 export type PriceInventoryDispatchAdapter = Readonly<{
   updateOfferPrice: (input: AlignPriceInput) => Promise<void>;
   updateOfferQuantity: (input: AlignQuantityInput) => Promise<void>;
@@ -79,7 +94,25 @@ export type PriceInventoryDispatchAdapter = Readonly<{
    * restock half of the L64 sell-out guard). Returns the new listing id.
    */
   publishOffer: (offerId: string) => Promise<string>;
-}>;
+}> & Partial<RestockVerification>;
+
+function readObject(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return deny('ALIGN_DISPATCH_READ_FAILED');
+  }
+  return value as Record<string, unknown>;
+}
+
+function usdCents(value: unknown): number | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const price = value as Record<string, unknown>;
+  if (price.currency !== 'USD' || typeof price.value !== 'string' || !PRICE_AMOUNT.test(price.value)) {
+    return null;
+  }
+  const [dollars, cents = ''] = price.value.split('.');
+  const amount = Number(dollars) * 100 + Number(cents.padEnd(2, '0'));
+  return amount > 0 ? amount : null;
+}
 
 function collectKeys(value: unknown, keys: string[]): void {
   if (Array.isArray(value)) {
@@ -161,7 +194,7 @@ export function buildBulkUpdateBody(
 export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
   fetchImpl?: FetchLike;
   getAccessToken: () => Promise<string>;
-}>): PriceInventoryDispatchAdapter {
+}>): PriceInventoryDispatchAdapter & RestockVerification {
   const fetchImpl = dependencies.fetchImpl ?? fetch;
 
   async function authorizedHeaders(): Promise<Record<string, string>> {
@@ -276,19 +309,124 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const response = await fetchImpl(url, {
-        method: 'GET', headers, redirect: 'error', signal: controller.signal,
+        method: 'GET', headers, cache: 'no-store', redirect: 'error', signal: controller.signal,
       });
-      const text = await response.text();
-      if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) {
+      if (Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) {
+        controller.abort();
         deny('ALIGN_DISPATCH_READ_FAILED');
       }
-      return { status: response.status, text };
+      // Also bound responses with no declared length, including decompressed
+      // payloads. Abort as soon as the body exceeds the read budget.
+      const reader = response.body?.getReader();
+      if (!reader) return { status: response.status, text: '' };
+      const chunks: Uint8Array[] = [];
+      let bytes = 0;
+      try {
+        for (;;) {
+          const part = await reader.read();
+          if (part.done) break;
+          bytes += part.value.byteLength;
+          if (bytes > MAX_RESPONSE_BYTES) {
+            controller.abort();
+            return deny('ALIGN_DISPATCH_READ_FAILED');
+          }
+          chunks.push(part.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return { status: response.status, text: Buffer.concat(chunks, bytes).toString('utf8') };
     } catch (error) {
       if (error instanceof AlignDispatchError) throw error;
       return deny('ALIGN_DISPATCH_READ_FAILED');
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  async function readRestockRecord(path: string): Promise<Record<string, unknown>> {
+    const response = await boundedGetFrom('https://api.ebay.com/sell/inventory/v1/' + path);
+    if (response.status !== 200) return deny('ALIGN_DISPATCH_READ_FAILED');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(response.text);
+    } catch {
+      return deny('ALIGN_DISPATCH_READ_FAILED');
+    }
+    const record = readObject(parsed);
+    for (const issues of [record.errors, record.warnings]) {
+      if (issues !== undefined && (!Array.isArray(issues) || issues.length > 0)) {
+        return deny('ALIGN_DISPATCH_READ_FAILED');
+      }
+    }
+    return record;
+  }
+
+  async function verifyRestockState(
+    input: RestockOfferInput | ActiveRestockInput,
+    status: RestockOfferInput['status'],
+    listingStatus: RestockOfferInput['listingStatus'] | 'ACTIVE',
+  ): Promise<void> {
+    const expectedCents = usdCents(input.price);
+    const checkQuantity = listingStatus === 'ACTIVE' || Object.hasOwn(input, 'quantity');
+    const quantity = input.quantity;
+    if (typeof input.sku !== 'string' || !SAFE_SKU.test(input.sku)
+      || typeof input.offerId !== 'string' || !EXACT_OFFER_ID.test(input.offerId)
+      || typeof input.listingId !== 'string' || !EXACT_OFFER_ID.test(input.listingId)
+      || (checkQuantity && (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity <= 0))
+      || expectedCents === null) return deny('ALIGN_DISPATCH_TARGET_INVALID');
+    // Do not filter by marketplace or format. A second offer on the SKU
+    // could share the inventory item that this operation would adjust.
+    const page = await readRestockRecord('offer?sku=' + encodeURIComponent(input.sku) + '&limit=25&offset=0');
+    if (page.total !== 1 || !Array.isArray(page.offers) || page.offers.length !== 1
+      || (page.size !== undefined && page.size !== 1)
+      || (page.limit !== undefined && page.limit !== 25)
+      || (page.offset !== undefined && page.offset !== 0)
+      || page.next != null || page.prev != null || page.previous != null) {
+      return deny('ALIGN_DISPATCH_READ_FAILED');
+    }
+    const offer = readObject(page.offers[0]);
+    const listing = readObject(offer.listing);
+    if (offer.sku !== input.sku || offer.offerId !== input.offerId
+      || offer.marketplaceId !== 'EBAY_US' || offer.format !== 'FIXED_PRICE'
+      || offer.status !== status || listing.listingId !== input.listingId
+      || listing.listingStatus !== listingStatus
+      || (listing.listingOnHold !== undefined && listing.listingOnHold !== false)
+      || (listing.soldQuantity !== undefined && (typeof listing.soldQuantity !== 'number'
+        || !Number.isSafeInteger(listing.soldQuantity) || listing.soldQuantity < 0))
+      || usdCents(readObject(offer.pricingSummary).price) !== expectedCents) {
+      return deny('ALIGN_DISPATCH_READ_FAILED');
+    }
+    if (!checkQuantity) {
+      // A published OUT_OF_STOCK offer with available units may already
+      // be returning to sale. Never act on that contradictory observation.
+      if (status === 'PUBLISHED' && offer.availableQuantity !== undefined && offer.availableQuantity !== 0) {
+        return deny('ALIGN_DISPATCH_READ_FAILED');
+      }
+      return;
+    }
+    // Inventory reports availableQuantity directly. Only Trading's total
+    // Quantity needs units sold subtracted. Verify both levels after the
+    // quantity change and again after the listing becomes active.
+    if (offer.availableQuantity !== quantity) return deny('ALIGN_DISPATCH_READ_FAILED');
+    const item = await readRestockRecord('inventory_item/' + encodeURIComponent(input.sku));
+    const shipTo = readObject(readObject(item.availability).shipToLocationAvailability);
+    if (item.sku !== input.sku || shipTo.quantity !== quantity) {
+      return deny('ALIGN_DISPATCH_READ_FAILED');
+    }
+  }
+
+  async function verifyRestockOffer(input: RestockOfferInput): Promise<void> {
+    if ((input.status !== 'PUBLISHED' && input.status !== 'UNPUBLISHED')
+      || (input.listingStatus !== 'OUT_OF_STOCK'
+        && !(input.status === 'UNPUBLISHED' && input.listingStatus === 'ENDED'))) {
+      return deny('ALIGN_DISPATCH_TARGET_INVALID');
+    }
+    await verifyRestockState(input, input.status, input.listingStatus);
+  }
+
+  async function verifyActiveRestock(input: ActiveRestockInput): Promise<void> {
+    await verifyRestockState(input, 'PUBLISHED', 'ACTIVE');
   }
 
   async function getOfferBySku(sku: string): Promise<{ offerId: string; status: string } | null> {
@@ -352,6 +490,8 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     updateOfferQuantity: (input: AlignQuantityInput) => dispatch('quantity', input),
     withdrawOffer,
     getOfferBySku,
+    verifyRestockOffer,
+    verifyActiveRestock,
     publishOffer,
   });
 }

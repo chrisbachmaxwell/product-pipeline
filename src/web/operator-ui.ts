@@ -1,3 +1,5 @@
+import { hasEbayHoldTag } from '../shared/ebay-hold-tag.js';
+import { parseRestockTarget } from '../shared/restock-offer.js';
 import type {
   AuthoritativeListingItem,
   AuthoritativeListingStatus,
@@ -308,9 +310,50 @@ export const isLiveCatalogResponse = (
     !Number.isNaN(new Date(response.observedAtUtc).getTime());
 };
 
+/** Bind the operator's approval to the exact historical offer and displayed Shopify terms. */
+export function listingRelistRequest(listing: AuthoritativeListingItem) {
+  const { shopify, ebay, audit } = listing;
+  const offer = ebay.restockOffer;
+  if (!offer || !shopify || listing.lifecycleStatus !== 'attention' || ebay.state !== 'attention'
+    || !audit.verified || !audit.currentRemoteStateVerified || audit.evidenceState !== 'live_verified'
+    || audit.unresolvedCount !== 1 || audit.attentionReasons.length !== 1
+    || audit.attentionReasons[0] !== 'ebay_unpublished_artifact'
+    || listing.readyToList || listing.heldFromEbay || shopify.productStatus !== 'ACTIVE'
+    || !Array.isArray(shopify.productTags) || !shopify.productTags.every((tag) => typeof tag === 'string')
+    || hasEbayHoldTag(shopify.productTags)
+    || listing.id !== 'shopify-variant:' + shopify.variantId
+    || shopify.sku !== ebay.sku || shopify.price?.currency !== 'USD'
+    || ebay.inventoryItemCount !== 1 || ebay.offerCount !== 1 || ebay.unpublishedArtifactCount !== 2
+    || ebay.artifactOfferStates?.length !== 1
+    || ebay.artifactOfferStates[0] !== offer.status + ' / ' + offer.listingStatus) return null;
+  const noLiveMatch = ebay.activeMatchCount === 0 && ebay.listingId === null && ebay.offerId === null;
+  const samePublishedOffer = offer.status === 'PUBLISHED' && ebay.activeMatchCount === 1
+    && ebay.listingId === offer.listingId && ebay.offerId === offer.offerId;
+  if (!noLiveMatch && !samePublishedOffer) return null;
+  return parseRestockTarget({
+    ...offer, catalogId: listing.id, sku: shopify.sku,
+    quantity: shopify.available, price: shopify.price.amount,
+  });
+}
+
+/** Keep the cleanup action for item-only residue and one never-published draft. */
+export function canClearEbayDraft({ ebay, shopify, audit, lifecycleStatus }: AuthoritativeListingItem) {
+  return lifecycleStatus === 'attention' && shopify !== null && audit.verified
+    && audit.currentRemoteStateVerified && audit.attentionReasons.includes('ebay_unpublished_artifact')
+    && audit.attentionReasons.every((reason) =>
+      reason === 'ebay_unpublished_artifact' || reason === 'shopify_product_not_active')
+    && !ebay.restockOffer && ebay.activeMatchCount === 0 && ebay.listingId === null
+    && ((ebay.offerCount === 0 && ebay.inventoryItemCount === 1 && ebay.offerId === null)
+      || (ebay.offerCount === 1 && ebay.offerId !== null
+        && ebay.artifactOfferStates?.length === 1 && ebay.artifactOfferStates[0] === 'UNPUBLISHED'));
+}
+
 export const listingAttentionText = (listing: AuthoritativeListingItem): string | null => {
   if (listing.lifecycleStatus === 'unknown') return 'Current state unavailable';
   if (listing.lifecycleStatus !== 'attention') return null;
+  const relist = listingRelistRequest(listing);
+  if (relist) return relist.listingStatus === 'ENDED'
+    ? 'Previous eBay listing ended' : 'eBay shows the offer as out of stock';
   if (listing.audit.attentionReasons[0] === 'ebay_unpublished_artifact'
     && Array.isArray(listing.ebay.artifactOfferStates)) {
     const { inventoryItemCount, offerCount, artifactOfferStates } = listing.ebay;

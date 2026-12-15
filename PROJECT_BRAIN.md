@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-15 restocked eBay offers
+
+A canceled eBay sale in Shopify had one unit available but ProductPipeline offered only failed-publish cleanup. The catalog can now identify an exact historical offer. An operator can approve that offer in Listings through the existing signed-in publish route. The armed inventory CLI checks a fresh catalog and eBay offer, then verifies quantity and listing state. The automatic sweep still requires its own matching end record. See [restock procedure](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns) and the network-free `canceled-sale-restock.test.ts`. The original offer’s current eBay state and first live relist remain unverified.
+
 ### 2026-12-15 manual batch progress
 
 Shopify showed HASSTUB32-U001 archived at zero while both lens variants were active at one each. The old item appeared during the catalog maintenance pass before the ready count was computed. Manual batches now leave unrelated maintenance to scheduled runs. Tests cover both triggers, including the case where an archived SKU requires a scheduled check. The banner alone does not establish either lens’s eBay outcome.
@@ -906,3 +910,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L149 (2026-12-15, incident #289).** Without explicit acceptance, even repeated live reads showing absence leave a create unresolved. The CLI reports `CREATED_STATE_NOT_YET_OBSERVED` in this case. Check the exact code in addition to null identifiers and the effect. Never add absence acceptance to the shared command. Confirm the exact old attempt with the operator, check twice with distinct runs, and verify that the ledger closed before creating a new revision. A crashed dispatch can remain in `dispatching` and requires an audited transition before resolution. Test both states against a real temporary ledger.
 
 - **L150 (2026-12-15, manual publish progress).** A catalog row can exist to track an old eBay offer even after Shopify archives the product. Reserve `currentSku` for actual ready items, use `maintenanceSku` for a scheduled check, and wait for the ready count before displaying a position. Keep old-attempt verification for an approved ready SKU separate from the broader scheduled recovery pass.
+
+- **L151 (2026-12-15, retained offers after a canceled sale).** A restored Shopify quantity is insufficient evidence that a seller wants to reopen a previously ended eBay offer. Require a matching end record for automation or a signed-in confirmation of the exact offer. A published out-of-stock offer only needs stock restored. A previous sale has listing history and cannot be recovered by deleting a failed create.

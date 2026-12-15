@@ -29,7 +29,7 @@ async function refreshedToken(): Promise<string> {
 class ApiClient {
   private baseUrl = '/api';
 
-  private async request<T>(endpoint: string, options: RequestInit, refreshed = false): Promise<T> {
+  private async request<T>(endpoint: string, options: RequestInit, retrySession = true): Promise<T> {
     const url = new URL(`${this.baseUrl}${endpoint}`, window.location.origin);
     if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) {
       throw new Error('Invalid API path');
@@ -55,10 +55,10 @@ class ApiClient {
       // Only this middleware rejection proves the handler never ran.
       // Never replay a provider error or a request with an unknown outcome.
       if (response.status === 401 && body?.code === 'API_AUTH_REQUIRED' && body.error === 'Unauthorized') {
-        if (refreshed || response.redirected) throw new Error(SESSION_HELP);
+        if (!retrySession || response.redirected) throw new Error(SESSION_HELP);
         const headers = new Headers(options.headers);
         headers.set('Authorization', `Bearer ${await refreshedToken()}`);
-        return this.request<T>(endpoint, { ...options, headers }, true);
+        return this.request<T>(endpoint, { ...options, headers }, false);
       }
       const base = body?.error
         ?? (typeof payload === 'string' ? payload : `Request failed with status ${response.status}`);
@@ -77,12 +77,12 @@ class ApiClient {
     return this.request<T>(endpoint, { method: 'GET' });
   }
 
-  post<T>(endpoint: string, data?: unknown): Promise<T> {
+  post<T>(endpoint: string, data?: unknown, options?: { retrySession: boolean }): Promise<T> {
     return this.request<T>(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: data ? JSON.stringify(data) : undefined,
-    });
+    }, options?.retrySession);
   }
 
   put<T>(endpoint: string, data?: unknown): Promise<T> {

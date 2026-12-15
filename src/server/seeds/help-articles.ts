@@ -22,6 +22,16 @@ interface HelpArticle {
 }
 
 const articles: HelpArticle[] = [
+  {
+    question: 'How do I relist an eBay item after a canceled order?',
+    category: 'eBay',
+    sort_order: 40,
+    answer: `First verify the cancellation on eBay and confirm that Shopify shows the item as active with stock available. In ProductPipeline, open Listings and search for the SKU. Select Relist, then Relist on eBay. Check the previous listing number, price and quantity before choosing Confirm relist.
+
+ProductPipeline restores stock on a published offer or republishes the verified previous offer. Wait for the active listing confirmation. If the result is uncertain, check eBay Seller Hub for the SKU before taking further action.
+
+If the action is missing, check for a no-ebay tag, duplicate SKUs or conflicting listings. A new listing is appropriate only when eBay has no existing listing or offer for the item. Clear leftover eBay data is for failed new publishes. It cannot restore a previous sale.`,
+  },
   // ─────────────────────────────────────────────
   // Getting Started
   // ─────────────────────────────────────────────

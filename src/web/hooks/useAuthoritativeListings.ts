@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { apiClient } from './useApi';
+import type { RestockTarget } from '../../shared/restock-offer.js';
 
 export type AuthoritativeListingStatus = 'active' | 'not_listed' | 'sold_out' | 'attention' | 'unknown';
 export type ListingAttentionReason =
@@ -47,6 +48,7 @@ export interface AuthoritativeListingItem {
     offerCount: number;
     unpublishedArtifactCount: number;
     artifactOfferStates?: readonly string[];
+    restockOffer?: Pick<RestockTarget, 'offerId' | 'listingId' | 'status' | 'listingStatus'>;
   };
   lifecycleStatus: AuthoritativeListingStatus;
   /** Tagged 'ready' in Shopify, in stock, and not yet on eBay. */

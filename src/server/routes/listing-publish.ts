@@ -7,6 +7,8 @@ import {
   findUnresolvedListingCreateRecoveryFromArgv,
 } from '../migration-state-reader.js';
 import { apiPrincipal } from '../middleware/auth.js';
+import { configuredSweepArgv } from '../inventory-sweep-trigger.js';
+import { publishRetainedOffer } from './listing-relist.js';
 import { priorCreateBlocker } from '../publish-replay.js';
 import { releasePublishLock, tryAcquirePublishLock } from '../publish-all.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from '../order-import-trigger.js';
@@ -60,6 +62,7 @@ function parseArgvEnv(name: string): readonly string[] | null {
 
 export function createListingPublishRouter(dependencies: Readonly<{
   runStep?: StepRunner;
+  restockArgv?: readonly string[] | null;
   preflightArgv?: readonly string[] | null;
   dispatchArgv?: readonly string[] | null;
   refreshCatalog?: () => Promise<unknown>;
@@ -79,6 +82,8 @@ export function createListingPublishRouter(dependencies: Readonly<{
   const refreshCatalog = dependencies.refreshCatalog
     ?? (async () => (await import('../live-listing-catalog-source.js'))
       .getLiveListingCatalogSnapshot.refresh());
+  const restockArgv = dependencies.restockArgv === undefined
+    ? configuredSweepArgv() : dependencies.restockArgv;
   const preflightArgv = dependencies.preflightArgv !== undefined
     ? dependencies.preflightArgv : parseArgvEnv('PUBLISH_PREFLIGHT_ARGV');
   const dispatchArgv = dependencies.dispatchArgv !== undefined
@@ -236,6 +241,13 @@ export function createListingPublishRouter(dependencies: Readonly<{
         || principal.subject === null || principal.actorId !== `shopify-user:${principal.subject}`) {
         res.status(403).json({ error: 'Publishing requires a signed-in Shopify session' });
         return;
+      }
+      // Publish either an exact retained offer or an approved new draft.
+      // Never turn an invalid request for a relist into a new listing.
+      if (req.body && Object.hasOwn(req.body, 'restockOffer')) {
+        return await publishRetainedOffer({
+          body: req.body, actorId: principal.actorId, argv: restockArgv, runStep, refreshCatalog,
+        }, res);
       }
       if (preflightArgv === null || dispatchArgv === null) {
         res.status(409).json({

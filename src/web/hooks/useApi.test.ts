@@ -47,6 +47,14 @@ describe('Shopify API session recovery', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it('never repeats a one-shot relist request, even on a session rejection', async () => {
+    const { send, idToken } = setup();
+    send.mockResolvedValueOnce(authRequired());
+    await expect(apiClient.post('/listing-publish', { restockOffer: {} }, { retrySession: false })).rejects.toThrow('Reopen ProductPipeline');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(idToken).not.toHaveBeenCalled();
+  });
+
   it.each([
     [401, 'Unauthorized', 'EBAY_AUTH_FAILED'],
     [401, 'Unauthorized', undefined],

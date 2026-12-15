@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+import { createPriceInventoryDispatchAdapter } from '../dispatch-adapter.js';
+
+const target = {
+  sku: 'CAN2470-U300', offerId: '558800112233', listingId: '147600000001',
+  price: { value: '129.90', currency: 'USD' },
+};
+const ended = { ...target, status: 'UNPUBLISHED', listingStatus: 'ENDED' } as const;
+const active = { ...target, listingId: '147600000002', quantity: 1 };
+const offer = {
+  sku: target.sku, offerId: target.offerId, marketplaceId: 'EBAY_US', format: 'FIXED_PRICE',
+  status: ended.status, pricingSummary: { price: { value: '129.9', currency: 'USD' } },
+  listing: {
+    listingId: ended.listingId, listingStatus: ended.listingStatus, listingOnHold: false, soldQuantity: 1,
+  },
+};
+const live = {
+  ...offer, status: 'PUBLISHED', availableQuantity: 1,
+  listing: { ...offer.listing, listingId: active.listingId, listingStatus: 'ACTIVE' },
+};
+const item = {
+  sku: target.sku, availability: { shipToLocationAvailability: { quantity: 1 } },
+};
+const page = (entry: unknown) => ({ total: 1, limit: 25, offset: 0, offers: [entry] });
+const failedRead = { code: 'ALIGN_DISPATCH_READ_FAILED' };
+
+function fixture(...responses: unknown[]) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const adapter = createPriceInventoryDispatchAdapter({
+    getAccessToken: async () => 'fixture-only',
+    fetchImpl: async (url, init = {}) => {
+      calls.push({ url: String(url), init });
+      const next = responses.shift();
+      if (next instanceof Error) throw next;
+      return next instanceof Response ? next : Response.json(next);
+    },
+  });
+  return { adapter, calls };
+}
+
+describe('retained inventory offer verification', () => {
+  it.each([
+    ['UNPUBLISHED', 'ENDED'],
+    ['UNPUBLISHED', 'OUT_OF_STOCK'],
+    ['PUBLISHED', 'OUT_OF_STOCK'],
+  ] as const)('reads an exact %s / %s offer and checks the USD price in cents', async (status, listingStatus) => {
+    const { adapter, calls } = fixture(page({ ...offer, status, listing: { ...offer.listing, listingStatus } }));
+    await adapter.verifyRestockOffer({ ...target, status, listingStatus });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      url: 'https://api.ebay.com/sell/inventory/v1/offer?sku=CAN2470-U300&limit=25&offset=0',
+      init: {
+        method: 'GET', cache: 'no-store', redirect: 'error', signal: expect.any(AbortSignal),
+        headers: { 'Content-Language': 'en-US', 'Accept-Language': 'en-US' },
+      },
+    });
+    expect(calls[0]!.init.body).toBeUndefined();
+  });
+
+  it('rejects malformed Shopify targets and impossible lifecycle combinations before reading', async () => {
+    const { adapter, calls } = fixture();
+    for (const bad of [
+      { ...ended, sku: 'not/a/sku' }, { ...ended, offerId: '1?2' }, { ...ended, listingId: '' },
+      { ...ended, price: { value: '1.009', currency: 'USD' } },
+      { ...ended, price: { value: '0', currency: 'USD' } },
+      { ...ended, price: { value: '129.90', currency: 'CAD' } },
+      { ...ended, status: 'PUBLISHED' as const },
+    ]) {
+      await expect(adapter.verifyRestockOffer(bad)).rejects.toMatchObject({ code: 'ALIGN_DISPATCH_TARGET_INVALID' });
+    }
+    await expect(adapter.verifyActiveRestock({ ...active, quantity: 0 }))
+      .rejects.toMatchObject({ code: 'ALIGN_DISPATCH_TARGET_INVALID' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('accepts only numeric zero when a published out-of-stock offer reports availability', async () => {
+    const initial = { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' } as const;
+    const retained = {
+      ...offer, status: initial.status, listing: { ...offer.listing, listingStatus: initial.listingStatus },
+    };
+    const { adapter } = fixture(page({ ...retained, availableQuantity: 0 }));
+    await adapter.verifyRestockOffer(initial);
+    for (const availableQuantity of [1, '0', false, null, -1, 0.5]) {
+      const bad = fixture(page({ ...retained, availableQuantity }));
+      await expect(bad.adapter.verifyRestockOffer(initial)).rejects.toMatchObject(failedRead);
+      expect(bad.calls).toHaveLength(1);
+    }
+  });
+
+  it('checks the unpublished offer and SKU quantity again before allowing publication', async () => {
+    const updated = { ...offer, availableQuantity: 1 };
+    const check = { ...ended, quantity: 1 };
+    const { adapter, calls } = fixture(page(offer), page(updated), item);
+    await adapter.verifyRestockOffer(ended);
+    await adapter.verifyRestockOffer(check);
+    expect(calls.map((c) => c.init.method)).toEqual(['GET', 'GET', 'GET']);
+    expect(calls[1]!.url).toBe(calls[0]!.url);
+    expect(calls[2]!.url).toBe('https://api.ebay.com/sell/inventory/v1/inventory_item/CAN2470-U300');
+
+    for (const quantity of [undefined, null, false, '1', 0, -1, 1.5, 2, Number.MAX_SAFE_INTEGER + 1]) {
+      const badOffer = fixture(page({ ...offer, availableQuantity: quantity }), item);
+      await expect(badOffer.adapter.verifyRestockOffer(check)).rejects.toMatchObject(failedRead);
+      const badItem = fixture(page(updated), {
+        ...item, availability: { shipToLocationAvailability: { quantity } },
+      });
+      await expect(badItem.adapter.verifyRestockOffer(check)).rejects.toMatchObject(failedRead);
+    }
+    const becameActive = fixture(page(live), item);
+    await expect(becameActive.adapter.verifyRestockOffer(check)).rejects.toMatchObject(failedRead);
+  });
+
+  it('never downgrades an invalid quantity check to an initial observation', async () => {
+    const { adapter, calls } = fixture();
+    for (const value of [undefined, null, true, '1', 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      const quantity = value as number;
+      await expect(adapter.verifyRestockOffer({ ...ended, quantity }))
+        .rejects.toMatchObject({ code: 'ALIGN_DISPATCH_TARGET_INVALID' });
+      await expect(adapter.verifyActiveRestock({ ...active, quantity }))
+        .rejects.toMatchObject({ code: 'ALIGN_DISPATCH_TARGET_INVALID' });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses missing, duplicate, partial and contradictory pages without following provider links', async () => {
+    for (const bad of [
+      { offers: [offer] }, { ...page(offer), total: 2 }, { ...page(offer), total: '1' },
+      { ...page(offer), offers: [] }, { ...page(offer), offers: [offer, offer] },
+      { ...page(offer), next: 'https://example.invalid' }, { ...page(offer), prev: 'another-page' },
+      { ...page(offer), offset: 1 }, { ...page(offer), limit: 0 }, { ...page(offer), errors: [{}] },
+      { ...page(offer), warnings: [{}] }, { ...page(offer), size: 2 },
+    ]) {
+      const { adapter, calls } = fixture(bad);
+      await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject(failedRead);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it('rejects drift in identity, price, format, lifecycle and holds', async () => {
+    for (const change of [
+      { sku: 'other' }, { offerId: '66' }, { marketplaceId: 'EBAY_GB' }, { format: 'AUCTION' },
+      { status: 'PUBLISHED' }, { listing: null }, { listing: { ...offer.listing, listingId: '77' } },
+      { listing: { ...offer.listing, listingStatus: 'OUT_OF_STOCK' } },
+      { listing: { ...offer.listing, listingOnHold: true } },
+      { listing: { ...offer.listing, listingOnHold: 'false' } },
+      { listing: { ...offer.listing, soldQuantity: -1 } },
+      { pricingSummary: null }, { pricingSummary: { price: { ...target.price, currency: 'CAD' } } },
+      { pricingSummary: { price: { ...target.price, value: '129.91' } } },
+      { pricingSummary: { price: { ...target.price, value: '129.901' } } },
+    ]) {
+      const { adapter } = fixture(page({ ...offer, ...change }));
+      await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject(failedRead);
+    }
+  });
+
+  it('reads both levels after relisting and treats availableQuantity as already net of sales', async () => {
+    const { adapter, calls } = fixture(page(offer), page(live), item);
+    await adapter.verifyRestockOffer(ended);
+    await adapter.verifyActiveRestock(active);
+    expect(calls.map((c) => c.init.method)).toEqual(['GET', 'GET', 'GET']);
+    expect(calls[2]!.url).toBe('https://api.ebay.com/sell/inventory/v1/inventory_item/CAN2470-U300');
+  });
+
+  it('never confirms stale offers, missing quantities or partial item/offer updates', async () => {
+    for (const change of [
+      { status: 'UNPUBLISHED' }, { listing: offer.listing }, { listing: { ...live.listing, listingOnHold: true } },
+      { listing: { ...live.listing, listingId: ended.listingId } },
+      { listing: { ...live.listing, listingStatus: 'OUT_OF_STOCK' } },
+      { availableQuantity: undefined }, { availableQuantity: '1' }, { availableQuantity: 2 },
+    ]) {
+      const { adapter } = fixture(page({ ...live, ...change }), item);
+      await expect(adapter.verifyActiveRestock(active)).rejects.toMatchObject(failedRead);
+    }
+    for (const bad of [
+      { ...item, sku: 'OTHER' }, { sku: target.sku },
+      { ...item, availability: { shipToLocationAvailability: { quantity: 0 } } },
+    ]) {
+      const { adapter } = fixture(page(live), bad);
+      await expect(adapter.verifyActiveRestock(active)).rejects.toMatchObject(failedRead);
+    }
+  });
+
+  it('redacts transport, oversized, malformed and failed reads without retrying', async () => {
+    for (const bad of [
+      new Error('SECRET'), new Response('SECRET'), new Response('SECRET', { status: 404 }),
+      new Response(JSON.stringify(page(offer)), { headers: { 'content-length': '3000000' } }),
+      Response.json({ ...page(offer), note: 'x'.repeat(2 * 1024 * 1024) }),
+    ]) {
+      const { adapter, calls } = fixture(bad);
+      await expect(adapter.verifyRestockOffer(ended)).rejects.toMatchObject({
+        ...failedRead, message: 'Price/inventory alignment dispatch adapter failed',
+      });
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it('preserves the original SKU lookup contract for the scheduled sweep', async () => {
+    const { adapter } = fixture(new Response(null, { status: 404 }), { offers: [offer] });
+    expect(await adapter.getOfferBySku(target.sku)).toBeNull();
+    expect(await adapter.getOfferBySku(target.sku)).toEqual({ offerId: target.offerId, status: 'UNPUBLISHED' });
+  });
+});
