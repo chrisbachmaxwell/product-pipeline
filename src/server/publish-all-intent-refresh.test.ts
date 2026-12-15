@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initializeListingControlStore } from '../listing-control-store/index.js';
 import { createLiveListingCatalogCache } from './live-listing-catalog-source.js';
 import type { LiveListingCatalogRow, LiveListingCatalogSnapshot } from './live-listing-catalog.js';
 import { LISTING_DRAFT_SCOPE, createListingDraftService } from './listing-draft-service.js';
 import { createListingWorkspaceReader } from './listing-workspace-reader.js';
-import { getPublishAllStatus, releasePublishLock, startPublishAllRun, type PublishAllDependencies } from './publish-all.js';
+import {
+  cancelWindowRecheck, getPublishAllStatus, releasePublishLock, scheduleWindowRecheck, startPublishAllRun,
+  type PublishAllDependencies,
+} from './publish-all.js';
 
 /**
  * Incident #278: Publish All skipped CAN70210-U762 and 2187-U148 with "A
@@ -319,6 +322,94 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     expect(getPublishAllStatus().items[0]!.status).toBe('skipped');
     expect(base.saves).toEqual(['publish-all']);
     expect(base.steps.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create']);
+  });
+
+  it('incident #289: closes every open earlier attempt, then refreshes and publishes', async () => {
+    arm();
+    armRecovery();
+    process.env.PUBLISH_RECONCILE_ARGV = JSON.stringify([
+      ...JSON.parse(process.env.PUBLISH_RECONCILE_ARGV!), '--accept-absent',
+    ]);
+    // Two attempts are open on the ledger; the old code closed the newest
+    // and then skipped with "still unconfirmed, wait" for the second.
+    const ledger = [
+      { ...OPEN, jobId: 'listing-create-job:289b', attemptId: 'listing-create-attempt:289b',
+        reservedAtUtc: '2026-12-09T20:40:00.000Z' },
+      { ...OPEN, reservedAtUtc: '2026-12-09T20:00:00.000Z' },
+    ];
+    const revisions: string[] = [];
+    const base = harness(() => false, (revisionDigest) => {
+      revisions.push(revisionDigest);
+      return revisions.length === 1 ? DENIED : { status: 'dispatched-and-reconciled', listingId: '147000000289' };
+    });
+    const rechecks: number[] = [];
+    const { run } = startPublishAllRun('test', {
+      ...base.dependencies,
+      findUnresolvedCreate: () => ledger[0] ?? null,
+      findUnresolvedRecovery: () => null,
+      scheduleWindowRecheck: (atMs) => { rechecks.push(atMs); },
+      runStep: async (argv) => {
+        if (argv[1] !== 'reconcile') return base.dependencies.runStep!(argv);
+        base.steps.push([...argv]);
+        const closed = ledger.shift()!;
+        return { json: { ...MISSING, jobId: closed.jobId, attemptId: closed.attemptId } };
+      },
+    });
+    await run;
+    expect(getPublishAllStatus().items[0]).toMatchObject({ status: 'published', listingId: '147000000289' });
+    expect(base.steps.map((argv) => argv[1])).toEqual([
+      'preflight-create', 'dispatch-create', 'reconcile', 'reconcile', 'preflight-create', 'dispatch-create']);
+    expect(rechecks).toEqual([]);
+  });
+
+  it('incident #289: an attempt inside its confirmation window schedules one re-check run', async () => {
+    arm();
+    armRecovery();
+    process.env.PUBLISH_RECONCILE_ARGV = JSON.stringify([
+      ...JSON.parse(process.env.PUBLISH_RECONCILE_ARGV!), '--accept-absent',
+    ]);
+    const reservedAtUtc = new Date(Date.now() - 15 * 60_000).toISOString();
+    const base = harness(() => false, () => DENIED);
+    const rechecks: number[] = [];
+    const { run } = startPublishAllRun('test', {
+      ...base.dependencies,
+      findUnresolvedCreate: () => ({ ...OPEN, reservedAtUtc }),
+      scheduleWindowRecheck: (atMs) => { rechecks.push(atMs); },
+    });
+    await run;
+    const item = getPublishAllStatus().items[0]!;
+    expect(item.status).toBe('skipped');
+    expect(item.reason).toContain('re-checked automatically');
+    expect(rechecks).toEqual([Date.parse(reservedAtUtc) + 60 * 60_000]);
+    expect(base.saves).toEqual(['publish-all']);
+    expect(base.steps.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create']);
+  });
+
+  it('incident #289: the window re-check only brings an ARMED schedule forward, once', () => {
+    vi.useFakeTimers();
+    try {
+      delete process.env.PUBLISH_ALL_INTERVAL_MINUTES;
+      scheduleWindowRecheck(Date.now() + 60_000);
+      expect(vi.getTimerCount()).toBe(0);
+      process.env.PUBLISH_ALL_INTERVAL_MINUTES = '300';
+      scheduleWindowRecheck(Date.now() + 30 * 60_000);
+      scheduleWindowRecheck(Date.now() + 10 * 60_000);
+      expect(vi.getTimerCount()).toBe(1);
+      // Publish All is not armed here, so the run cannot start; the re-check
+      // retries a bounded number of times and then stops.
+      vi.advanceTimersByTime(33 * 60_000);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(3 * 10 * 60_000);
+      expect(vi.getTimerCount()).toBe(0);
+      scheduleWindowRecheck(Date.now() + 60_000);
+      delete process.env.PUBLISH_ALL_INTERVAL_MINUTES;
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      cancelWindowRecheck();
+      delete process.env.PUBLISH_ALL_INTERVAL_MINUTES;
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes an unavailable workspace once and requires a new preflight', async () => {

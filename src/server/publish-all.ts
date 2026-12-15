@@ -40,7 +40,7 @@ import {
   findUnresolvedListingCreateRecoveryFromArgv,
   readIncidentLedgerSignalsFromArgv,
 } from './migration-state-reader.js';
-import { priorCreateBlocker, UNRESOLVED_CREATE_STUCK_MS } from './publish-replay.js';
+import { checkPriorCreate, UNRESOLVED_CREATE_STUCK_MS } from './publish-replay.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from './order-import-trigger.js';
 
 const SKU_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -258,6 +258,7 @@ type UnresolvedCreateSource = Readonly<{
   attemptId: string;
   intentKey: string;
   evidenceDigest: string;
+  reservedAtUtc?: string;
 }>;
 
 export type PublishAllDependencies = Readonly<{
@@ -288,6 +289,12 @@ export type PublishAllDependencies = Readonly<{
   latestRevisionDigest?: (catalogId: string) => string | null;
   /** SKUs whose create dispatched but never resolved, older than an hour. */
   agingUnresolvedCreateSkus?: () => ReadonlySet<string>;
+  /**
+   * Called at the end of a run when an item waited out only the propagation
+   * window of its previous publish (incident #289). Default: bring the armed
+   * schedule's next run forward to just after the window.
+   */
+  scheduleWindowRecheck?: (recheckAfterMs: number) => void;
 }>;
 
 const defaultSleep = (ms: number): Promise<void> =>
@@ -760,6 +767,9 @@ export function startPublishAllRun(
     }
   };
 
+  // Latest moment an item in this run must wait for its previous publish's
+  // propagation window (incident #289); a re-check run follows it.
+  let windowRecheckAfterMs: number | null = null;
   const run = (async (): Promise<void> => {
     try {
       const draftService = await draftServicePromise;
@@ -1368,10 +1378,14 @@ export function startPublishAllRun(
             if (pass > 0 || deniedCode === null) break;
             if (deniedCode === 'CREATE_INTENT_ALREADY_RECORDED') {
               step('Checking the previous publish attempt');
-              replayBlocker = await priorCreateBlocker({
+              const prior = await checkPriorCreate({
                 catalogId: row.id, sku, revisionDigest, dispatchArgv, reconcileArgv, runStep,
                 lookup: dependencies.findUnresolvedCreate,
               });
+              replayBlocker = prior.reason;
+              if (prior.recheckAfterMs !== null) {
+                windowRecheckAfterMs = Math.max(windowRecheckAfterMs ?? 0, prior.recheckAfterMs);
+              }
               if (replayBlocker !== null) break;
               warn(`[Publish All] ${sku}: an earlier attempt used this draft; refreshing it once`);
               step('An earlier attempt used this draft — refreshing it');
@@ -1530,10 +1544,76 @@ export function startPublishAllRun(
       step(null);
       status.finishedAtUtc = now();
       releasePublishLock();
+      if (windowRecheckAfterMs !== null) {
+        try {
+          (dependencies.scheduleWindowRecheck
+            ?? ((atMs: number) => scheduleWindowRecheck(atMs, dependencies)))(windowRecheckAfterMs);
+        } catch {
+          // Best-effort; the armed schedule's next run re-checks anyway.
+        }
+      }
     }
   })();
 
   return { started: true, run };
+}
+
+/** The armed schedule interval in minutes, null when unarmed. */
+function scheduleIntervalMinutes(): number | null | 'invalid' {
+  const raw = process.env.PUBLISH_ALL_INTERVAL_MINUTES;
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const minutes = Number(raw);
+  return Number.isSafeInteger(minutes) && minutes >= 60 && minutes <= 10_080 ? minutes : 'invalid';
+}
+
+let windowRecheckTimer: NodeJS.Timeout | null = null;
+let windowRecheckAtMs = 0;
+
+/**
+ * Incident #289: an item whose previous publish is inside the one-hour
+ * propagation window is skipped with "re-checked automatically", but the
+ * armed schedule's next run could be up to its full interval (300 min in
+ * production) away. Bring ONE run forward to just after the window. This
+ * only fires while the schedule is armed (the operator's standing batch
+ * approval, exactly as its own timer); it adds no authority, and the run
+ * goes through every startup sweep, preflight and dispatch gate as usual.
+ */
+export function scheduleWindowRecheck(
+  recheckAfterMs: number,
+  dependencies: PublishAllDependencies = {},
+  attempt = 0,
+): void {
+  if (typeof scheduleIntervalMinutes() !== 'number') return;
+  if (!Number.isFinite(recheckAfterMs)) return;
+  // Keep a single pending re-check, at the latest window any item needs.
+  if (attempt === 0 && windowRecheckTimer !== null) {
+    if (recheckAfterMs <= windowRecheckAtMs) return;
+    clearTimeout(windowRecheckTimer);
+  }
+  windowRecheckAtMs = Math.max(recheckAfterMs, attempt === 0 ? 0 : windowRecheckAtMs);
+  const delayMs = Math.min(
+    UNRESOLVED_CREATE_STUCK_MS + 5 * 60_000,
+    Math.max(60_000, recheckAfterMs - Date.now() + 2 * 60_000),
+  );
+  windowRecheckTimer = setTimeout(() => {
+    windowRecheckTimer = null;
+    if (typeof scheduleIntervalMinutes() !== 'number') return;
+    const result = startPublishAllRun('window-recheck', dependencies);
+    if (result.started) {
+      info('[Publish All] re-check run started after a previous publish\'s confirmation window');
+    } else if (attempt < 3) {
+      // Another publish holds the lock; try again shortly, a bounded number of times.
+      scheduleWindowRecheck(Date.now() + 8 * 60_000, dependencies, attempt + 1);
+    }
+  }, delayMs);
+  windowRecheckTimer.unref?.();
+}
+
+/** Test seam: drop any pending window re-check. */
+export function cancelWindowRecheck(): void {
+  if (windowRecheckTimer !== null) clearTimeout(windowRecheckTimer);
+  windowRecheckTimer = null;
+  windowRecheckAtMs = 0;
 }
 
 /**
@@ -1544,10 +1624,9 @@ export function startPublishAllRun(
 export function initPublishAllSchedule(
   dependencies: PublishAllDependencies = {},
 ): NodeJS.Timeout | null {
-  const raw = process.env.PUBLISH_ALL_INTERVAL_MINUTES;
-  if (typeof raw !== 'string' || raw.trim() === '') return null;
-  const minutes = Number(raw);
-  if (!Number.isSafeInteger(minutes) || minutes < 60 || minutes > 10_080) {
+  const minutes = scheduleIntervalMinutes();
+  if (minutes === null) return null;
+  if (minutes === 'invalid') {
     warn('[Publish All] PUBLISH_ALL_INTERVAL_MINUTES invalid; schedule not armed');
     return null;
   }

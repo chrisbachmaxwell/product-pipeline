@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-15 — Name why a used draft's earlier publish blocks it, and re-check after the window (incident #289)
+
+Publish All re-checks every open earlier create for the SKU, newest first (up to 5), using the zero-write `reconcile --action create`. Before, it closed only the newest and then reported "wait" for the next one. Every remaining block now carries its own code in the skip reason, so the watchdog groups incidents by cause: `PRIOR_CREATE_CONFIRMING` (inside the one-hour window), `PRIOR_CREATE_UNRESOLVED`, `PRIOR_CREATE_ABSENCE_NOT_ARMED`, `PRIOR_CREATE_DRAFT_SUPERSEDED`, `PRIOR_CREATE_RECHECK_NOT_ARMED` and `PRIOR_CREATE_STILL_OPEN`. When an item waits only on the window and the schedule is armed, the run schedules one re-check run 2 minutes after the window closes. The reconcile argv is recognized in any layout. No new eBay authority, no cleanup from this path, no protected path changed. See Brain L149 and the tests `src/server/publish-replay.test.ts` and `src/server/publish-all-intent-refresh.test.ts`.
+
 ### 2026-12-15 — Recover from used listing drafts and Shopify session rejections
 
 Publish All checks the exact SKU in the dispatch ledger when a previous attempt used the draft. An open attempt can only be checked via create reconciliation, without eBay writes. The app stops on uncertainty, an existing listing or an unresolved offer. A closed attempt can receive one new draft revision with the existing overrides and a fresh preflight. The individual listing page requires the operator to choose **Update draft & publish again** and uses the exact saved revision.
