@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-15 follow-up on unconfirmed listings
+
+The operator and incident #289 confirmed that the first post-#288 batch skipped CAN70210-U762 and 2187-U148 with the unconfirmed message. That response proves there was a prior job but does not establish eBay status. The new authenticated approval in Listings allows a second verification for exact attempts at least an hour old. An interrupted CLI can now record the missing transition to reconciliation after verifying the original attempt. Validate through the next operator run. Neither provider state nor the production command template was available from the public health endpoint.
+
 ### 2026-12-15 listing publish recovery
 
 Incident #278 affected CAN70210-U762 and 2187-U148. The fix incorporates #279 and separates the previous-attempt check from eBay cleanup. Both listing pages can recover from an API authentication rejection through App Bridge. Tests use a temporary store, the real auth middleware with a fixture verifier and simulated provider responses. The exact live session error and the two listings' current eBay status remain unverified. Check the next operator-initiated run before attributing either SKU to a particular refusal.
@@ -894,3 +898,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L147 (2026-12-09, incident #278 — spent draft recovery).** Publish All skipped both affected SKUs after a previous attempt used the same draft. A stale save, a catalog read failure or an earlier unresolved create could all lead to the same manual instruction. The startup sweep sees only a bounded set of unresolved creates. Inspect the exact SKU before trying a refreshed revision and keep the previous attempt’s revision until its outcome is known. A second preflight is required. See [PR #279](https://github.com/chrisbachmaxwell/product-pipeline/pull/279) and the [regression tests](src/server/publish-all-intent-refresh.test.ts).
 
 - **L148 (2026-12-15, publish retries).** The API authentication middleware rejects unauthenticated requests before any handler runs. Only its exact 401 response permits a single retry with a fresh App Bridge token. A used draft needs separate proof. Read the dispatch ledger strictly, stop on read failure, and keep the recheck separate from cleanup because cleanup can delete eBay data. A new revision needs its own preflight. For individual publish, retain the digest returned by the approved save so a later edit cannot replace it.
+
+- **L149 (2026-12-15, incident #289).** Without explicit acceptance, even repeated live reads showing absence leave a create unresolved. The CLI reports `CREATED_STATE_NOT_YET_OBSERVED` in this case. Check the exact code in addition to null identifiers and the effect. Never add absence acceptance to the shared command. Confirm the exact old attempt with the operator, check twice with distinct runs, and verify that the ledger closed before creating a new revision. A crashed dispatch can remain in `dispatching` and requires an audited transition before resolution. Test both states against a real temporary ledger.

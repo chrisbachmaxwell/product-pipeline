@@ -89,6 +89,7 @@ import {
 } from './end-dispatch-adapter.js';
 
 const APPROVAL_TTL_MS = 10 * 60_000;
+const INTERRUPTED_CREATE_MIN_AGE_MS = 60 * 60_000;
 const VALUE_PREVIEW_LENGTH = 120;
 
 type LifecycleResponsibility = 'listingCreate' | 'listingEndRelist';
@@ -184,6 +185,23 @@ function createMonotonicClock(now: () => Date): () => string {
     lastMs = currentMs;
     return new Date(currentMs).toISOString();
   };
+}
+
+// Measure from the durable dispatch boundary, not job reservation or a caller's timestamp.
+function interruptedCreateTime(recordedAtUtc: string, clock: () => string): string {
+  let occurredAtUtc: string;
+  try {
+    occurredAtUtc = clock();
+  } catch {
+    return deny('CREATE_DISPATCH_TIME_INVALID');
+  }
+  const recorded = Date.parse(recordedAtUtc);
+  const age = Date.parse(occurredAtUtc) - recorded;
+  if (!Number.isSafeInteger(age) || age < 0 || new Date(recorded).toISOString() !== recordedAtUtc) {
+    return deny('CREATE_DISPATCH_TIME_INVALID');
+  }
+  if (age < INTERRUPTED_CREATE_MIN_AGE_MS) deny('CREATE_DISPATCH_TOO_RECENT');
+  return occurredAtUtc;
 }
 
 function ensureIdentity(
@@ -1486,7 +1504,31 @@ export function buildListingLifecycleAdminProgram(
               targetIdentityKey,
               desiredStateDigest: manifestDigest,
             });
-            if (intentKey !== job.intentKey || store.getIntent(intentKey) === null) deny('CREATE_INTENT_NOT_FOUND');
+            const intent = store.getIntent(intentKey);
+            if (intentKey !== job.intentKey || !intent) return deny('CREATE_INTENT_NOT_FOUND');
+            // The process may have stopped between the first provider call and
+            // recording reconciliation_required. Only an explicit, aged-out
+            // create check may finish that transition. The fresh read below
+            // still decides the outcome, and no provider write is repeated.
+            if (job.state === 'dispatching' && options.acceptAbsent === true) {
+              if (job.targetIdentityKey !== targetIdentityKey
+                || intent.target_identity_key !== targetIdentityKey
+                || intent.approval_target_identity_key !== targetIdentityKey
+                || intent.source_identity_key !== sourceIdentityKey
+                || intent.desired_state_digest !== manifestDigest
+                || intent.action !== 'create_ebay_listing' || intent.responsibility !== 'listingCreate') {
+                return deny('CREATE_EXACT_TARGET_MISMATCH');
+              }
+              const attempt = store.getAttemptStatus(options.jobId, options.attemptId);
+              if (!attempt || attempt.intentKey !== intentKey || attempt.outcome !== 'outcome_unknown'
+                || attempt.resolution !== null) return deny('CREATE_ATTEMPT_MISMATCH');
+              const occurredAtUtc = interruptedCreateTime(attempt.recordedAtUtc, clock);
+              store.requirePostDispatchReconciliation({
+                jobId: options.jobId, attemptId: options.attemptId, occurredAtUtc,
+                evidenceDigest: manifestDigest,
+                audit: { eventId: `job:${options.jobId}:reconciliation-required`, occurredAtUtc },
+              });
+            }
             const expectedDescriptionHtml = derived.manifest.proposed.description;
             classify = (workspace) => classifyCreateOutcome({
               workspace,

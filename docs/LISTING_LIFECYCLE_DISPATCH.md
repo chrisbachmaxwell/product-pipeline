@@ -237,6 +237,20 @@ workspace row.
   fabricate a `confirmed_missing`); after the observation window the operator
   may pass `--accept-absent` to record that terminal outcome explicitly.
 
+  The embedded **Publish all ready** action offers a review for ready SKUs
+  with a previous attempt at least one hour old. The authenticated operator
+  selects **Verify & publish all ready** to approve checking the displayed
+  attempts and publishing the ready batch. The first create reconciliation
+  omits `--accept-absent`. Only a matching `CREATED_STATE_NOT_YET_OBSERVED`
+  result with no listing or offer allows a second live check 30 seconds
+  later, after revalidating the original attempt. This second invocation
+  alone carries the explicit acceptance. The CLI can move an interrupted
+  dispatch into reconciliation after checking its exact identity and age.
+  Unverified state, an artifact or an existing listing blocks new creation.
+  A new draft and preflight require `confirmed_missing` from a distinct run
+  and a fresh ledger read showing no unresolved create. The review does
+  not authorize cleanup or change scheduled runs.
+
 - **Created offer but publish failed** (`unresolvedCode:
   "CREATE_OFFER_UNPUBLISHED"`): the dispatch created the inventory item and
   offer but the publish call failed, so a durable unpublished offer artifact

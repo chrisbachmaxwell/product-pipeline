@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Banner,
   BlockStack,
   Box,
+  Button,
   Card,
   EmptyState,
   IndexTable,
   InlineStack,
+  List,
   Page,
   Pagination,
   Select,
@@ -39,6 +41,7 @@ import {
 } from '../operator-ui';
 
 const PAGE_SIZE = 25;
+type PriorAttempt = { sku: string; approval: string };
 
 const Listings: React.FC = () => {
   const navigate = useNavigate();
@@ -64,8 +67,7 @@ const Listings: React.FC = () => {
     ready: filter === 'ready' || undefined,
     search: search || undefined,
   });
-  // Publish-all: one click publishes every ready item through the same
-  // per-item ceremonies as the single Publish button, with live progress.
+  // Publish all ready items, asking first if older attempts need verification.
   type PublishAllStatus = {
     state: 'idle' | 'running' | 'finished' | 'stopped';
     totalReady: number;
@@ -77,7 +79,14 @@ const Listings: React.FC = () => {
   };
   const [publishAll, setPublishAll] = useState<PublishAllStatus | null>(null);
   const [publishAllError, setPublishAllError] = useState<string | null>(null);
+  const [priorAttempts, setPriorAttempts] = useState<PriorAttempt[] | null>(null);
+  const [starting, setStarting] = useState(false);
+  const requestInFlight = useRef(false);
   const publishAllRunning = publishAll?.state === 'running';
+  const published = publishAll?.items.filter((item) => item.status === 'published').length ?? 0;
+  const skipped = publishAll?.items.filter((item) => item.status === 'skipped').length ?? 0;
+  const failed = publishAll?.items.filter((item) => item.status === 'failed').length ?? 0;
+  const hasIssues = skipped + failed > 0;
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -96,10 +105,28 @@ const Listings: React.FC = () => {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const startPublishAll = async () => {
+  const startPublishAll = async (approved?: PriorAttempt[]) => {
+    if (requestInFlight.current || publishAllRunning) return;
+    requestInFlight.current = true;
+    setStarting(true);
     setPublishAllError(null);
     try {
-      const next = await apiClient.post<PublishAllStatus>('/listing-publish-all', {});
+      if (!approved) {
+        const review = await apiClient.get<{ priorAttempts: PriorAttempt[] }>('/listing-publish-all?review=prior');
+        if (!Array.isArray(review?.priorAttempts) || !review.priorAttempts.every((attempt) =>
+          typeof attempt?.sku === 'string' && attempt.sku.trim()
+          && typeof attempt.approval === 'string' && attempt.approval.trim())) {
+          throw new Error('Could not check previous eBay attempts. Publishing did not start.');
+        }
+        if (review.priorAttempts.length > 0) {
+          setPriorAttempts(review.priorAttempts);
+          return;
+        }
+      }
+      // On failure, require a fresh review before another publish request.
+      setPriorAttempts(null);
+      const next = await apiClient.post<PublishAllStatus>('/listing-publish-all',
+        approved ? { verifyPrevious: approved } : {});
       setPublishAll(next);
       const tick = async () => {
         try {
@@ -114,6 +141,9 @@ const Listings: React.FC = () => {
       setPublishAllError(error instanceof Error
         ? error.message.replace(/\s*\([A-Z_]+\)\s*$/, '')
         : 'Publish-all could not start');
+    } finally {
+      requestInFlight.current = false;
+      setStarting(false);
     }
   };
 
@@ -134,8 +164,8 @@ const Listings: React.FC = () => {
       title="Listings"
       primaryAction={{
         content: publishAllRunning ? 'Publishing…' : 'Publish all ready',
-        loading: publishAllRunning,
-        disabled: publishAllRunning,
+        loading: publishAllRunning || starting,
+        disabled: publishAllRunning || starting || priorAttempts !== null,
         onAction: () => { void startPublishAll(); },
       }}
       secondaryActions={nextReview ? [{
@@ -144,6 +174,34 @@ const Listings: React.FC = () => {
       }] : undefined}
     >
       <BlockStack gap="400">
+        {priorAttempts && (
+          <Card>
+            <BlockStack gap="300">
+              <Text as="h2" variant="headingMd">Verify previous eBay attempts?</Text>
+              <Text as="p">
+                You authorize ProductPipeline to close each previous attempt as missing only if
+                two new eBay checks both find no listing, offer, or inventory record for that SKU.
+              </Text>
+              <List>
+                {priorAttempts.map(({ sku }) => <List.Item key={sku}>{sku}</List.Item>)}
+              </List>
+              <Text as="p">
+                This will then publish all ready items to eBay, including those outside this list.
+                Items with unconfirmed attempts will be skipped.
+              </Text>
+              <InlineStack gap="200" align="end">
+                <Button disabled={starting} onClick={() => setPriorAttempts(null)}>Cancel</Button>
+                <Button
+                  variant="primary"
+                  disabled={starting || publishAllRunning}
+                  onClick={() => { void startPublishAll(priorAttempts); }}
+                >
+                  Verify &amp; publish all ready
+                </Button>
+              </InlineStack>
+            </BlockStack>
+          </Card>
+        )}
         {publishAllError && (
           <Banner tone="critical" onDismiss={() => setPublishAllError(null)}>
             <Text as="p">{publishAllError}</Text>
@@ -153,14 +211,15 @@ const Listings: React.FC = () => {
           && (publishAllRunning || publishAll.items.length > 0 || publishAll.stopReason) && (
           <Banner
             tone={publishAll.state === 'stopped' ? 'critical'
-              : publishAll.state === 'running' ? 'info' : 'success'}
+              : publishAll.state === 'running' ? 'info' : hasIssues ? 'warning' : 'success'}
             title={publishAll.state === 'running'
               ? (publishAll.currentSku
                 ? `Publishing ${publishAll.items.length + 1} of ${publishAll.totalReady} — ${publishAll.currentSku}`
                 : `Publishing — ${publishAll.items.length} of ${publishAll.totalReady} done`)
               : publishAll.state === 'stopped'
                 ? 'Publish-all stopped'
-                : `Publish-all finished — ${publishAll.items.filter((item) => item.status === 'published').length} published`}
+                : `Publish-all finished — ${published} published`
+                  + (hasIssues ? `, ${skipped} skipped, ${failed} failed` : '')}
           >
             <BlockStack gap="100">
               {publishAllRunning && publishAll.currentStep && (
