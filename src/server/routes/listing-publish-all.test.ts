@@ -34,8 +34,12 @@ function harness(options: {
   armed?: boolean;
   preflightJson?: Record<string, unknown> | null;
   dispatchJson?: Record<string, unknown> | null;
+  prior?: (sku: string) => typeof OPEN | null;
+  skus?: string[];
+  reconcile?: (accept: boolean, sku: string) => Record<string, unknown> | null;
 }) {
   const calls: string[][] = [];
+  const saves: string[] = [];
   const app = express();
   app.use((req, _res, next) => {
     (req as Request & { apiPrincipal?: ApiPrincipal }).apiPrincipal = principal(options.kind);
@@ -46,11 +50,11 @@ function harness(options: {
   app.use(listingDraftJsonErrorHandler);
   app.use(createListingPublishAllRouter({
     armedCheck: () => options.armed !== false,
-    getSnapshot: async () => ({ rows: [{
-      id: CATALOG_ID,
+    getSnapshot: async () => ({ rows: (options.skus ?? ['2882A001-U002']).map((sku, index) => ({
+      id: index ? CATALOG_ID + index : CATALOG_ID,
       readyToList: true,
-      shopify: { sku: '2882A001-U002', title: 'Canon Lens' },
-    }] }),
+      shopify: { sku, title: 'Camera Lens' },
+    })) }),
     draftService: {
       get: async () => ({
         revision: { revisionDigest: REVISION },
@@ -64,16 +68,23 @@ function harness(options: {
           content: { itemSpecifics: { draft: JSON.stringify({ Brand: ['Canon'] }), shopify: null } },
         },
       }),
-      save: async () => ({ revision: { revisionDigest: REVISION } }),
+      save: async (_request, actor) => {
+        saves.push(actor);
+        return { revision: { revisionDigest: FRESH } };
+      },
     },
     getCategoryAspects: async () => ({
       available: true,
       aspects: [{ name: 'Brand', required: true }],
     }),
-    findUnresolvedCreate: () => null,
+    findUnresolvedCreate: options.prior ?? (() => null),
+    agingUnresolvedCreateSkus: () => new Set(['2882A001-U002']),
     latestRevisionDigest: () => REVISION,
     runStep: async (argv) => {
       calls.push([...argv]);
+      if (argv[1] === 'reconcile') {
+        return { json: options.reconcile?.(argv.includes('--accept-absent'), argv[argv.indexOf('--sku') + 1]!) ?? null };
+      }
       if (argv[1] === 'preflight-create') {
         return { json: options.preflightJson ?? { status: 'preview', manifestDigest: MANIFEST } };
       }
@@ -82,12 +93,12 @@ function harness(options: {
     },
     sleep: async () => undefined,
   }));
-  return { app, calls };
+  return { app, calls, saves };
 }
 
-async function request(app: express.Express, method: 'GET' | 'POST', body?: unknown) {
+async function request(app: express.Express, method: 'GET' | 'POST', body?: unknown, query = '') {
   const base = await listen(app);
-  const response = await fetch(`${base}/api/listing-publish-all`, {
+  const response = await fetch(`${base}/api/listing-publish-all${query}`, {
     method,
     headers: { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -108,6 +119,27 @@ const DISPATCH_ENV = JSON.stringify(['dist/listing-lifecycle-admin/index.js', 'd
   '--catalog-id', '{catalogId}', '--sku', '{sku}', '--revision-digest', '{revisionDigest}',
   '--manifest-digest', '{manifestDigest}', '--migration-store', '/data/x']);
 
+const FRESH = `sha256:${'f'.repeat(64)}`;
+const OPEN = {
+  jobId: 'listing-create-job:289', attemptId: 'listing-create-attempt:289',
+  intentKey: `sha256:${'5'.repeat(64)}`, evidenceDigest: MANIFEST,
+  dispatchedAtUtc: new Date(Date.now() - 2 * 60 * 60_000).toISOString(),
+};
+const ABSENT = {
+  command: 'reconcile', action: 'create', reconciliationRunId: 'run-1', jobId: OPEN.jobId, attemptId: OPEN.attemptId,
+  externalWritesPerformed: 0, listingId: null, offerId: null, effect: 'created_state_absent',
+  status: 'unresolved', resolution: null, unresolvedCode: 'CREATED_STATE_NOT_YET_OBSERVED',
+};
+const CLOSED = { ...ABSENT, reconciliationRunId: 'run-2', status: 'reconciled', resolution: 'confirmed_missing', unresolvedCode: null };
+function armVerification() {
+  armEnv();
+  process.env.PUBLISH_RECONCILE_ARGV = JSON.stringify(['dist/listing-lifecycle-admin/index.js', 'reconcile',
+    '--action', 'create', '--catalog-id', '{catalogId}', '--sku', '{sku}', '--migration-store', '/data/x',
+    '--revision-digest', '{revisionDigest}', '--job-id', '{jobId}', '--attempt-id', '{attemptId}']);
+  process.env.PUBLISH_RECOVER_ARGV = JSON.stringify(['cli.js', 'recover-create']);
+  process.env.PUBLISH_RECOVER_RECONCILE_ARGV = JSON.stringify(['cli.js', 'recover-reconcile']);
+}
+
 function armEnv(): void {
   process.env.PUBLISH_PREFLIGHT_ARGV = PREFLIGHT_ENV;
   process.env.PUBLISH_DISPATCH_ARGV = DISPATCH_ENV;
@@ -116,6 +148,9 @@ function armEnv(): void {
 afterEach(() => {
   delete process.env.PUBLISH_PREFLIGHT_ARGV;
   delete process.env.PUBLISH_DISPATCH_ARGV;
+  delete process.env.PUBLISH_RECONCILE_ARGV;
+  delete process.env.PUBLISH_RECOVER_ARGV;
+  delete process.env.PUBLISH_RECOVER_RECONCILE_ARGV;
   releasePublishLock();
 });
 
@@ -174,5 +209,132 @@ describe('listing publish-all route', () => {
     expect(status.state).toBe('finished');
     expect(status.items[0]).toMatchObject({ status: 'skipped' });
     expect(status.items[0]!.reason).toContain('condition');
+  });
+});
+
+
+describe('reviewing unconfirmed eBay publishes (incident #289)', () => {
+  it('previews without executing and requires two exact reads, a new draft and a fresh preflight', async () => {
+    armVerification();
+    let open = true;
+    const h = harness({
+      kind: 'shopify_session', prior: () => open ? OPEN : null,
+      reconcile: (accept) => {
+        if (!accept) return ABSENT;
+        open = false;
+        return CLOSED;
+      },
+    });
+    const preview = await request(h.app, 'GET', undefined, '?review=prior');
+    expect(preview.status).toBe(200);
+    expect(preview.body.priorAttempts).toEqual([{ sku: '2882A001-U002', approval: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    expect(h.calls).toEqual([]);
+    expect(h.saves).toEqual([]);
+    const approved = { verifyPrevious: preview.body.priorAttempts };
+    expect((await request(h.app, 'POST', approved)).status).toBe(202);
+    await waitForFinish();
+    expect(getPublishAllStatus().items[0]?.status).toBe('published');
+    expect(h.calls.map((args) => args[1])).toEqual(['reconcile', 'reconcile', 'preflight-create', 'dispatch-create']);
+    expect(h.calls[0]).toEqual(expect.arrayContaining([OPEN.jobId, OPEN.attemptId, REVISION, CATALOG_ID]));
+    expect(h.calls[0]).not.toContain('--accept-absent');
+    expect(h.calls[1]).toEqual([...h.calls[0]!, '--accept-absent']);
+    expect(h.calls[2]).toContain(FRESH);
+    expect(h.calls[3]).toContain(FRESH);
+    expect(h.saves).toEqual(['publish-all-intent-refresh']);
+    // A stale second request cannot spend the same operator confirmation again.
+    await request(h.app, 'POST', approved);
+    await waitForFinish();
+    expect(getPublishAllStatus().items[0]?.status).toBe('skipped');
+    expect(h.calls).toHaveLength(4);
+  });
+
+  it('binds each approval to its own SKU and blocks only the lens where eBay finds an offer', async () => {
+    armVerification();
+    const skus = ['CAN70210-U762', '2187-U148'];
+    let closed = false;
+    const h = harness({
+      kind: 'shopify_session', skus,
+      prior: (sku) => sku === skus[0] && closed ? null : { ...OPEN, attemptId: sku },
+      reconcile: (accept, sku) => {
+        if (!accept) return { ...ABSENT, attemptId: sku };
+        if (sku === skus[0]) {
+          closed = true;
+          return { ...CLOSED, attemptId: sku };
+        }
+        return { ...ABSENT, reconciliationRunId: 'run-2', attemptId: sku, unresolvedCode: 'CREATE_OFFER_UNPUBLISHED' };
+      },
+    });
+    const { body } = await request(h.app, 'GET', undefined, '?review=prior');
+    expect(body.priorAttempts).toMatchObject(skus.map((sku) => ({ sku })));
+    await request(h.app, 'POST', { verifyPrevious: body.priorAttempts });
+    await waitForFinish();
+    expect(getPublishAllStatus().items).toMatchObject([
+      { sku: skus[0], status: 'published' }, { sku: skus[1], status: 'skipped', reason: expect.stringContaining('offer') },
+    ]);
+    expect(h.calls.filter((args) => args[1] === 'dispatch-create')).toEqual([expect.arrayContaining([skus[0]])]);
+  });
+
+  it.each([
+    ['an incomplete capture', { ...ABSENT, unresolvedCode: 'CREATE_STATE_UNVERIFIED' }],
+    ['an unpublished offer', { ...ABSENT, unresolvedCode: 'CREATE_OFFER_UNPUBLISHED' }],
+    ['a listing', { ...ABSENT, listingId: '147001122' }],
+    ['an offer', { ...ABSENT, offerId: '353' }],
+    ['another job', { ...ABSENT, jobId: 'different' }],
+    ['a write', { ...ABSENT, externalWritesPerformed: 1 }],
+    ['a lost result', null],
+    ['a premature terminal response', CLOSED],
+  ] as const)('stops before accepting absence on %s', async (_label, json) => {
+    armVerification();
+    const h = harness({ kind: 'shopify_session', prior: () => OPEN, reconcile: () => json });
+    const { body } = await request(h.app, 'GET', undefined, '?review=prior');
+    await request(h.app, 'POST', { verifyPrevious: body.priorAttempts });
+    await waitForFinish();
+    expect(getPublishAllStatus().items[0]?.status).toBe('skipped');
+    expect(h.calls.map((args) => args[1])).toEqual(['reconcile']);
+    expect(h.calls[0]).not.toContain('--accept-absent');
+    expect(h.saves).toEqual([]);
+  });
+
+  it.each(['moved', 'still-open', 'existing', 'unverified', 'same-capture'] as const)(
+    'never dispatches when the attempt is %s on the second check', async (kind) => {
+      armVerification();
+      let checked = false;
+      let accepted = false;
+      const h = harness({
+        kind: 'shopify_session',
+        prior: () => {
+          if (accepted && kind === 'same-capture') return null;
+          return checked && kind === 'moved' ? { ...OPEN, attemptId: 'another' } : OPEN;
+        },
+        reconcile: (accept) => {
+          checked = true;
+          accepted = accept;
+          if (!accept) return ABSENT;
+          if (kind === 'same-capture') return { ...CLOSED, reconciliationRunId: 'run-1' };
+          if (kind === 'existing') return { ...CLOSED, resolution: 'resolved_existing', listingId: '14700000' };
+          if (kind === 'unverified') return { ...ABSENT, reconciliationRunId: 'run-2', unresolvedCode: 'CREATE_STATE_UNVERIFIED' };
+          return CLOSED;
+        },
+      });
+      const { body } = await request(h.app, 'GET', undefined, '?review=prior');
+      await request(h.app, 'POST', { verifyPrevious: body.priorAttempts });
+      await waitForFinish();
+      expect(getPublishAllStatus().items[0]?.status).toBe('skipped');
+      expect(h.calls).toHaveLength(kind === 'moved' ? 1 : 2);
+      expect(h.calls.every((args) => args[1] === 'reconcile')).toBe(true);
+      expect(h.saves).toEqual([]);
+    });
+
+  it('excludes recent attempts and refuses an invalid request or a failed ledger review', async () => {
+    armVerification();
+    const h = harness({ kind: 'shopify_session', prior: () => ({ ...OPEN, dispatchedAtUtc: new Date().toISOString() }) });
+    expect((await request(h.app, 'GET', undefined, '?review=prior')).body.priorAttempts).toEqual([]);
+    expect((await request(h.app, 'POST', { verifyPrevious: true })).status).toBe(400);
+    expect(h.calls).toEqual([]);
+    const broken = harness({ kind: 'shopify_session', prior: () => { throw new Error('private'); } });
+    expect((await request(broken.app, 'GET', undefined, '?review=prior')).status).toBe(503);
+    expect(broken.calls).toEqual([]);
+    const denied = harness({ kind: 'operator_api_key', prior: () => OPEN });
+    expect((await request(denied.app, 'GET', undefined, '?review=prior')).status).toBe(403);
   });
 });

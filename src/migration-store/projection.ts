@@ -323,6 +323,7 @@ export type UnresolvedListingCreateProjection = Readonly<{
   intentKey: string;
   evidenceDigest: string;
   reservedAtUtc?: string;
+  dispatchedAtUtc?: string;
 }>;
 
 export type UnresolvedListingCreateRecoveryProjection = Readonly<{
@@ -367,7 +368,8 @@ export function findUnresolvedListingCreateReadOnly(input: {
     try {
       const row = database.prepare(
         'SELECT j.job_id AS jobId, a.attempt_id AS attemptId, j.intent_key AS intentKey, '
-        + 'j.approval_evidence_digest AS evidenceDigest, j.reserved_at_utc AS reservedAtUtc '
+        + 'j.approval_evidence_digest AS evidenceDigest, j.reserved_at_utc AS reservedAtUtc, '
+        + 'a.recorded_at_utc AS dispatchedAtUtc '
         + 'FROM execution_jobs j '
         + 'JOIN external_identities e ON e.identity_key = j.target_identity_key '
         + 'JOIN intent_attempts a ON a.job_id = j.job_id '
@@ -386,6 +388,7 @@ export function findUnresolvedListingCreateReadOnly(input: {
       }
       return Object.freeze({
         jobId, attemptId, intentKey, evidenceDigest,
+        ...(input.strict && typeof row.dispatchedAtUtc === 'string' ? { dispatchedAtUtc: row.dispatchedAtUtc } : {}),
         ...(input.strict && typeof row.reservedAtUtc === 'string' ? { reservedAtUtc: row.reservedAtUtc } : {}),
       });
     } finally {

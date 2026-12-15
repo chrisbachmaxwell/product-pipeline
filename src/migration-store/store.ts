@@ -1667,6 +1667,7 @@ class MigrationStoreImpl {
     jobId: string;
     attemptId: string;
     intentKey: Digest;
+    recordedAtUtc: string;
     outcome: 'outcome_unknown';
     resolution: AttemptResolution | null;
   } | null {
@@ -1675,18 +1676,18 @@ class MigrationStoreImpl {
     const attemptId = identifier(attemptIdInput, 'attemptId');
     const row = this.database.prepare(
       `SELECT attempt.job_id, attempt.attempt_id, attempt.intent_key, attempt.outcome,
-        resolution.resolution
+        attempt.recorded_at_utc, resolution.resolution
        FROM intent_attempts attempt
        JOIN execution_jobs job ON job.job_id = attempt.job_id
        LEFT JOIN attempt_resolutions resolution ON resolution.attempt_id = attempt.attempt_id
        WHERE attempt.job_id = ? AND attempt.attempt_id = ? AND job.scope_key = ?`,
     ).get(jobId, attemptId, this.scopeKey) as {
       job_id: string; attempt_id: string; intent_key: Digest; outcome: 'outcome_unknown';
-      resolution: AttemptResolution | null;
+      recorded_at_utc: string; resolution: AttemptResolution | null;
     } | undefined;
     return row ? {
       jobId: row.job_id, attemptId: row.attempt_id, intentKey: row.intent_key,
-      outcome: row.outcome, resolution: row.resolution,
+      recordedAtUtc: row.recorded_at_utc, outcome: row.outcome, resolution: row.resolution,
     } : null;
   }
 

@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-15 — Verify old unconfirmed eBay publishes in Shopify
+
+Incident #289 showed both lenses still blocked after #288. A regular check can prove that a listing exists but cannot close an absent attempt without explicit authority. **Publish all ready** now shows the eligible SKUs and asks the signed-in operator to confirm. Each approval binds the operator, variant, SKU, revision and prior job. Two distinct live checks must confirm no eBay listing, offer or inventory record before a new draft and preflight. The first check omits `--accept-absent`. Only the second can use it after at least an hour since dispatch. The same confirmation can resume an interrupted dispatch in the standalone CLI. No maintenance command, provider deletion, schema migration or change to scheduled approval is required. Skipped items now produce a warning banner.
+
 ### 2026-12-15 — Recover from used listing drafts and Shopify session rejections
 
 Publish All checks the exact SKU in the dispatch ledger when a previous attempt used the draft. An open attempt can only be checked via create reconciliation, without eBay writes. The app stops on uncertainty, an existing listing or an unresolved offer. A closed attempt can receive one new draft revision with the existing overrides and a fresh preflight. The individual listing page requires the operator to choose **Update draft & publish again** and uses the exact saved revision.

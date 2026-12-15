@@ -203,7 +203,18 @@ Check **Pipeline → Images** for a full queue of pending, processing, and compl
 - **Needs attention** means the mapping is missing, ambiguous, or inconsistent.
 - **Unknown** means the latest complete refresh is too old or unavailable.
 
-The catalog refreshes automatically. Open a row to see its mapping, listing fields, management model, and ownership by responsibility. Select **Edit** to prepare and preview a local draft for supported fields, then **Save draft**. The draft stays in ProductPipeline; there is no Apply, Approve, or Publish action. Price and quantity remain read-only under Marketplace Connect, while listing and mapping ownership are still unverified.`,
+The catalog refreshes automatically. Open a row to see its mapping, listing fields, management model, and ownership by responsibility. Select **Edit** to prepare and preview a local draft for supported fields, then **Save draft**. Saving a draft keeps the changes in ProductPipeline. Publishing is a separate action.`,
+  },
+  {
+    question: 'How do I verify an unconfirmed eBay publish?',
+    category: 'eBay',
+    sort_order: 18,
+    answer: `If a previous publish is still unconfirmed, allow an hour for eBay to update. Do not create a second listing in Seller Hub.
+
+1. In **Listings**, choose **Publish all ready**. Review the SKUs under **Verify previous eBay attempts?**
+2. Choose **Verify & publish all ready** only if you want to publish the entire ready batch. **Cancel** leaves the batch untouched.
+3. ProductPipeline checks each previous attempt twice, 30 seconds apart. Both checks must find no listing, offer or inventory record before ProductPipeline can close the previous attempt as missing and prepare a fresh draft.
+4. Check the results. Only a verified eBay listing counts as published. If a row is skipped, read its reason before trying again.`,
   },
   {
     question: 'What does Save draft change?',

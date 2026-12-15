@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMigrationStore,
   deriveScopeKey,
+  openMigrationStore,
   openMigrationStoreReadOnly,
   type IntegrationScope,
 } from '../../migration-store/index.js';
@@ -39,6 +40,7 @@ import * as createManifest from '../manifest.js';
 import { renderListingDescription } from '../../server/listing-description-template.js';
 import {
   buildListingLifecycleAdminProgram,
+  type ListingLifecycleAdminDependencies,
   type ListingLifecycleAdminIo,
 } from '../program.js';
 import {
@@ -256,6 +258,8 @@ const DEFAULT_DRAFT: DraftValues = {
   merchantLocation: 'warehouse-1',
 };
 
+type RunOptions = Pick<ListingLifecycleAdminDependencies, 'now' | 'openMigration'>;
+
 type World = {
   draftDatabasePath: string;
   migrationDatabasePath: string;
@@ -272,7 +276,7 @@ type World = {
   stdout: string[];
   stderr: string[];
   exitCodes: number[];
-  run: (argv: string[]) => Promise<void>;
+  run: (argv: string[], options?: RunOptions) => Promise<void>;
 };
 
 async function createWorld(draftOverrides: Partial<DraftValues> = {}, amount?: string): Promise<World> {
@@ -367,8 +371,9 @@ async function createWorld(draftOverrides: Partial<DraftValues> = {}, amount?: s
     stderr: (message) => stderr.push(message),
     setExitCode: (code) => exitCodes.push(code),
   };
-  const run = async (argv: string[]): Promise<void> => {
+  const run = async (argv: string[], options: RunOptions = {}): Promise<void> => {
     await buildListingLifecycleAdminProgram({
+      ...options,
       readWorkspace: async () => current,
       draftDatabasePath: () => draftDatabasePath,
       createCreateAdapter: () => adapter,
@@ -416,6 +421,54 @@ function establishArguments(world: World): string[] {
 function lastJson(lines: string[]): Record<string, unknown> {
   expect(lines.length).toBeGreaterThan(0);
   return JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>;
+}
+
+async function interruptedCreate() {
+  const world = await createWorld();
+  const target = targetArguments(world.revision.revisionDigest);
+  const ledger = ['--migration-store', world.migrationDatabasePath];
+  const dispatchedAt = Date.parse('2026-08-19T20:00:00.000Z');
+  const after = (ms: number) => ({ now: () => new Date(dispatchedAt + ms) });
+  await world.run(establishArguments(world), after(0));
+  await world.run(['preflight-create', ...target]);
+  const manifestDigest = lastJson(world.stdout).manifestDigest as string;
+  world.loseItemPutResponse();
+  await world.run(['dispatch-create', ...target, '--manifest-digest', manifestDigest, ...ledger], {
+    ...after(0),
+    openMigration: (input) => {
+      const store = openMigrationStore(input);
+      vi.spyOn(store, 'requirePostDispatchReconciliation').mockImplementationOnce(() => {
+        throw new Error('interrupted before recording reconciliation_required');
+      });
+      return store;
+    },
+  });
+  const open = findUnresolvedListingCreateFromArgv(ledger, SKU, true);
+  if (!open) throw new Error('interrupted create attempt was not recorded');
+  const { jobId, attemptId } = open;
+  const snapshot = () => {
+    const store = openMigrationStoreReadOnly({
+      databasePath: world.migrationDatabasePath, expectedScope: MIGRATION_SCOPE,
+    });
+    try {
+      return {
+        job: store.getJobStatus(jobId),
+        attempt: store.getAttemptStatus(jobId, attemptId),
+        counts: store.getCounts(),
+        audit: store.verifyAuditChain(),
+      };
+    } finally {
+      store.close();
+    }
+  };
+  expect(snapshot()).toMatchObject({
+    job: { state: 'dispatching' },
+    attempt: { resolution: null, recordedAtUtc: after(0).now().toISOString() },
+    audit: { valid: true },
+  });
+  const reconcile = ['reconcile', '--action', 'create', ...target, ...ledger,
+    '--job-id', jobId, '--attempt-id', attemptId];
+  return { world, after, ledger, reconcile, snapshot };
 }
 
 describe('listing-lifecycle operator CLI — create', () => {
@@ -1049,6 +1102,114 @@ describe('listing-lifecycle operator CLI — create', () => {
       });
       store.close();
     });
+
+  it('keeps a missing create open until an explicit second verification accepts absence', async () => {
+    const world = await createWorld();
+    const target = [...targetArguments(world.revision.revisionDigest),
+      '--description-template', 'ucg-branded-v2'];
+    const ledger = ['--migration-store', world.migrationDatabasePath];
+    await world.run(establishArguments(world));
+    await world.run(['preflight-create', ...target]);
+    const manifestDigest = lastJson(world.stdout).manifestDigest as string;
+    world.loseItemPutResponse();
+    await world.run(['dispatch-create', ...target, '--manifest-digest', manifestDigest, ...ledger]);
+    const dispatched = lastJson(world.stdout);
+    expect(dispatched).toMatchObject({
+      status: 'dispatched-unresolved', dispatchFailureOutcomeClass: 'outcome_unknown',
+      jobId: expect.any(String), attemptId: expect.any(String),
+    });
+    const jobId = dispatched.jobId as string;
+    const attemptId = dispatched.attemptId as string;
+    const reconcile = ['reconcile', '--action', 'create', ...target, ...ledger,
+      '--job-id', jobId, '--attempt-id', attemptId];
+    const absent = {
+      command: 'reconcile', action: 'create', jobId, attemptId,
+      effect: 'created_state_absent', listingId: null, offerId: null, externalWritesPerformed: 0,
+    };
+
+    await world.run(reconcile);
+    const first = lastJson(world.stdout);
+    expect(first).toMatchObject({
+      ...absent, status: 'unresolved', resolution: null, unresolvedCode: 'CREATED_STATE_NOT_YET_OBSERVED',
+    });
+    expect(world.exitCodes.at(-1)).toBe(1);
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toMatchObject({
+      jobId, attemptId, evidenceDigest: manifestDigest,
+    });
+
+    await world.run([...reconcile, '--accept-absent']);
+    const second = lastJson(world.stdout);
+    expect(second).toMatchObject({
+      ...absent, status: 'reconciled', resolution: 'confirmed_missing', unresolvedCode: null,
+    });
+    expect(second.reconciliationRunId).not.toBe(first.reconciliationRunId);
+    expect(world.adapterCalls).toEqual(['putInventoryItem']);
+    expect(world.stderr).toEqual([]);
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toBeNull();
+    const store = openMigrationStoreReadOnly({
+      databasePath: world.migrationDatabasePath, expectedScope: MIGRATION_SCOPE,
+    });
+    expect(store.getJobStatus(jobId)).toMatchObject({ state: 'confirmed_missing' });
+    expect(store.getCounts()).toMatchObject({ attempt_resolutions: 1 });
+    expect(store.verifyAuditChain()).toMatchObject({ valid: true });
+    store.close();
+  });
+
+  it('resumes an interrupted create only on explicit verification one hour after dispatch', async () => {
+    const { world, after, ledger, reconcile, snapshot } = await interruptedCreate();
+    await world.run(reconcile, after(3_600_000));
+    expect(lastJson(world.stdout)).toMatchObject({
+      status: 'unresolved', effect: 'created_state_absent', externalWritesPerformed: 0,
+    });
+    expect(snapshot().job?.state).toBe('dispatching');
+
+    await world.run([...reconcile, '--accept-absent'], after(3_600_000));
+    expect(lastJson(world.stdout)).toMatchObject({
+      status: 'reconciled', effect: 'created_state_absent', resolution: 'confirmed_missing',
+      listingId: null, offerId: null, externalWritesPerformed: 0,
+    });
+    expect(snapshot()).toMatchObject({
+      job: { state: 'confirmed_missing' }, attempt: { resolution: 'confirmed_missing' },
+      counts: { attempt_resolutions: 1 }, audit: { valid: true },
+    });
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toBeNull();
+    expect(world.adapterCalls).toEqual(['putInventoryItem']);
+  });
+
+  it('rejects an early, invalid-clock or mismatched interrupted check without appending evidence', async () => {
+    const { world, after, reconcile, snapshot } = await interruptedCreate();
+    const before = snapshot();
+    const accept = [...reconcile, '--accept-absent'];
+    for (const [ms, code] of [
+      [3_599_999, 'CREATE_DISPATCH_TOO_RECENT'],
+      [-1, 'CREATE_DISPATCH_TIME_INVALID'],
+      [Number.NaN, 'CREATE_DISPATCH_TIME_INVALID'],
+    ] as const) {
+      await world.run(accept, after(ms));
+      expect(lastJson(world.stderr)).toMatchObject({ command: 'reconcile', status: 'denied', code });
+    }
+    const wrong = [...accept];
+    wrong[wrong.indexOf('--attempt-id') + 1] = 'listing-create-attempt:other';
+    await world.run(wrong, after(3_600_000));
+    expect(lastJson(world.stderr)).toMatchObject({ code: 'CREATE_ATTEMPT_MISMATCH' });
+    expect(snapshot()).toEqual(before);
+    expect(world.adapterCalls).toEqual(['putInventoryItem']);
+  });
+
+  it('keeps an interrupted create unresolved when the fresh capture shows residue', async () => {
+    const { world, after, reconcile, snapshot } = await interruptedCreate();
+    world.setWorkspace(inventoryOnlyWorkspace());
+    await world.run([...reconcile, '--accept-absent'], after(3_600_000));
+    expect(lastJson(world.stdout)).toMatchObject({
+      status: 'unresolved', resolution: null, unresolvedCode: 'CREATE_STATE_UNVERIFIED',
+      externalWritesPerformed: 0,
+    });
+    expect(snapshot()).toMatchObject({
+      job: { state: 'reconciliation_required' }, attempt: { resolution: null },
+      counts: { attempt_resolutions: 0 }, audit: { valid: true },
+    });
+    expect(world.adapterCalls).toEqual(['putInventoryItem']);
+  });
 
   it('reports a redacted create-offer failure and leaves the observed Inventory residue unresolved',
     async () => {

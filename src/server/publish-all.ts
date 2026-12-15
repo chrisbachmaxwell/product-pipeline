@@ -40,13 +40,15 @@ import {
   findUnresolvedListingCreateRecoveryFromArgv,
   readIncidentLedgerSignalsFromArgv,
 } from './migration-state-reader.js';
-import { priorCreateBlocker, UNRESOLVED_CREATE_STUCK_MS } from './publish-replay.js';
+import {
+  observationWindowPassed, priorApproval, priorCreateBlocker, type PriorApproval, UNRESOLVED_CREATE_STUCK_MS,
+} from './publish-replay.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from './order-import-trigger.js';
 
 const SKU_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
-const MAX_ITEMS = 30;
+export const MAX_ITEMS = 30;
 /** Pause before the forced catalog re-read after a catalog-side draft refusal. */
 const CATALOG_REREAD_PAUSE_MS = 30_000;
 /**
@@ -258,6 +260,8 @@ type UnresolvedCreateSource = Readonly<{
   attemptId: string;
   intentKey: string;
   evidenceDigest: string;
+  reservedAtUtc?: string;
+  dispatchedAtUtc?: string;
 }>;
 
 export type PublishAllDependencies = Readonly<{
@@ -562,6 +566,52 @@ function draftSkipReason(failure: DraftFailure | null, catalogDown: boolean): st
   return `The draft could not be prepared (${code}${detail}) — the item is not eligible for a local draft.`;
 }
 
+async function currentSnapshot(): Promise<{ rows: readonly SnapshotRow[] }> {
+  return (await import('./live-listing-catalog-source.js')).getLiveListingCatalogSnapshot();
+}
+
+function readLatestRevision(catalogId: string): string | null {
+  const databasePath = process.env.LISTING_CONTROL_DATABASE_PATH;
+  if (typeof databasePath !== 'string' || databasePath.length === 0) return null;
+  try {
+    const store = openListingControlStoreReadOnly({ databasePath, expectedScope: LISTING_DRAFT_SCOPE });
+    try {
+      return store.getLatestRevision(catalogId.replace(/^shopify-variant:/, ''))?.revisionDigest ?? null;
+    } finally {
+      store.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+function readyRows(rows: readonly SnapshotRow[], limit: number) {
+  const excluded = excludedSkus();
+  return rows.filter((row): row is SnapshotRow & { shopify: { sku: string; title: string } } =>
+    row.readyToList === true && row.shopify !== null
+    && !row.shopify.sku.startsWith('PIPELINE-TEST') && !excluded.has(row.shopify.sku)).slice(0, limit);
+}
+
+/** Operator preview only. Never spawn a command, save a draft or expose ledger identifiers. */
+export async function reviewPriorAttempts(actor: string, dependencies: PublishAllDependencies): Promise<PriorApproval[]> {
+  const dispatch = parseArgvEnv('PUBLISH_DISPATCH_ARGV');
+  const lookup = dependencies.findUnresolvedCreate
+    ?? ((sku: string) => findUnresolvedListingCreateFromArgv(dispatch, sku, true));
+  const revision = dependencies.latestRevisionDigest ?? readLatestRevision;
+  const snapshot = await (dependencies.getSnapshot ?? currentSnapshot)();
+  const prior: PriorApproval[] = [];
+  for (const row of readyRows(snapshot.rows, dependencies.maxItems ?? MAX_ITEMS)) {
+    const sku = row.shopify.sku;
+    if (!SKU_GRAMMAR.test(sku)) continue;
+    const open = lookup(sku);
+    if (!open || !observationWindowPassed(open)) continue;
+    const revisionDigest = revision(row.id);
+    if (!revisionDigest || !DIGEST.test(revisionDigest)) throw new Error('PRIOR_REVISION_UNAVAILABLE');
+    prior.push({ sku, approval: priorApproval(actor, { catalogId: row.id, sku, revisionDigest }, open) });
+  }
+  return prior;
+}
+
 /**
  * Start a publish-all run in the background. Returns false when another
  * publish (single or batch) is already holding the lock. The returned
@@ -570,6 +620,7 @@ function draftSkipReason(failure: DraftFailure | null, catalogDown: boolean): st
 export function startPublishAllRun(
   startedBy: string,
   dependencies: PublishAllDependencies = {},
+  verifyPrevious: readonly PriorApproval[] = [],
 ): { started: boolean; run?: Promise<void> } {
   const preflightArgv = parseArgvEnv('PUBLISH_PREFLIGHT_ARGV');
   const dispatchArgv = parseArgvEnv('PUBLISH_DISPATCH_ARGV');
@@ -583,9 +634,7 @@ export function startPublishAllRun(
   const sleep = dependencies.sleep ?? defaultSleep;
   const now = dependencies.now ?? (() => new Date().toISOString());
   const maxItems = dependencies.maxItems ?? MAX_ITEMS;
-  const getSnapshot = dependencies.getSnapshot
-    ?? (async () => (await import('./live-listing-catalog-source.js'))
-      .getLiveListingCatalogSnapshot() as Promise<{ rows: readonly SnapshotRow[] }>);
+  const getSnapshot = dependencies.getSnapshot ?? currentSnapshot;
   // Tests and other explicit callers historically supplied one reader for
   // both paths, so retain that contract unless they opt into the split.
   const refreshSnapshot = dependencies.refreshSnapshot ?? dependencies.getSnapshot
@@ -603,7 +652,6 @@ export function startPublishAllRun(
     : async (request: AspectFillRequest): Promise<AspectFillResult> => (await aspectFillerArmed()
       ? fillMissingAspects(request)
       : { filled: {}, unresolved: request.missing.map((aspect) => aspect.name) });
-  const excluded = excludedSkus();
   const agingUnresolvedCreateSkus = dependencies.agingUnresolvedCreateSkus ?? (() => {
     const signals = readIncidentLedgerSignalsFromArgv(
       reconcileArgv, new Date(Date.now() - 24 * 60 * 60_000).toISOString());
@@ -616,20 +664,8 @@ export function startPublishAllRun(
     ?? ((sku: string) => findUnresolvedListingCreateFromArgv(reconcileArgv, sku));
   const findUnresolvedRecovery = dependencies.findUnresolvedRecovery
     ?? ((sku: string) => findUnresolvedListingCreateRecoveryFromArgv(reconcileArgv, sku));
-  const latestRevisionDigest = dependencies.latestRevisionDigest ?? ((catalogId: string) => {
-    const databasePath = process.env.LISTING_CONTROL_DATABASE_PATH;
-    if (typeof databasePath !== 'string' || databasePath.length === 0) return null;
-    try {
-      const store = openListingControlStoreReadOnly({ databasePath, expectedScope: LISTING_DRAFT_SCOPE });
-      try {
-        return store.getLatestRevision(catalogId.replace(/^shopify-variant:/, ''))?.revisionDigest ?? null;
-      } finally {
-        store.close();
-      }
-    } catch {
-      return null;
-    }
-  });
+  const latestRevisionDigest = dependencies.latestRevisionDigest ?? readLatestRevision;
+  const confirmations = new Map(verifyPrevious.map(({ sku, approval }) => [sku, approval]));
 
   status.state = 'running';
   status.startedAtUtc = now();
@@ -794,7 +830,8 @@ export function startPublishAllRun(
       if (reconcileArgv && recoverArgv && recoverReconcileArgv) {
         for (const row of possibleWedged) {
           const sku = row.shopify.sku;
-          if (seenRecoverySkus.has(sku)) continue;
+          // A confirmation permits only the two reads below, never residue cleanup.
+          if (confirmations.has(sku) || seenRecoverySkus.has(sku)) continue;
           seenRecoverySkus.add(sku);
           try {
             const source = findUnresolvedCreate(sku);
@@ -817,12 +854,7 @@ export function startPublishAllRun(
       status.currentSku = null;
       if (recoveryCandidates.length > 0) step('Reloading your store');
       const freshSnapshot = recoveryCandidates.length > 0 ? await refreshSnapshot() : snapshot;
-      const ready = freshSnapshot.rows
-        .filter((row): row is SnapshotRow & { shopify: { sku: string; title: string } } =>
-          row.readyToList === true && row.shopify !== null
-          && !row.shopify.sku.startsWith('PIPELINE-TEST')
-          && !excluded.has(row.shopify.sku))
-        .slice(0, maxItems);
+      const ready = readyRows(freshSnapshot.rows, maxItems);
       status.totalReady = ready.length;
       info(`[Publish All] ${startedBy}: ${ready.length} ready`
         + (recoveryCandidates.length > 0
@@ -850,6 +882,34 @@ export function startPublishAllRun(
           continue;
         }
 
+        // Resolve the original attempt before any edit can change its manifest.
+        const approval = confirmations.get(sku);
+        let verifiedRevision: string | null = null;
+        if (approval) {
+          const original = latestRevisionDigest(row.id);
+          if (!original || !DIGEST.test(original)) {
+            record({ sku, title, status: 'skipped', reason: 'Could not read the original draft. No publish was attempted.' });
+            continue;
+          }
+          step('Verifying the earlier attempt with eBay');
+          info(`[Publish All] ${startedBy} requested verification of the previous attempt for ${sku}`);
+          const blocker = await priorCreateBlocker({
+            catalogId: row.id, sku, revisionDigest: original, dispatchArgv, reconcileArgv,
+            runStep, lookup: dependencies.findUnresolvedCreate,
+            confirmation: { actor: startedBy, approval, pause: async () => {
+              step('Waiting 30 seconds before checking eBay a second time');
+              await sleep(30_000);
+              step('Checking for any listing, offer or inventory on eBay again');
+            } },
+          });
+          if (blocker !== null) {
+            record({ sku, title, status: 'skipped', reason: blocker });
+            continue;
+          }
+          verifiedRevision = original;
+          step('Previous attempt confirmed missing. Refreshing the draft');
+        }
+
         // Ensure a draft revision exists (pure-inherit save when missing).
         // Incident #213: the draft workspace fails closed while the catalog
         // cache holds an unresolved refresh failure, and the cache does not
@@ -862,7 +922,19 @@ export function startPublishAllRun(
         for (let attempt = 0; attempt < 2 && prepared === null; attempt += 1) {
           try {
             const dto = await draftService.get(row.id);
-            if (dto.revision) {
+            if (verifiedRevision !== null) {
+              if (dto.revision?.revisionDigest !== verifiedRevision) {
+                prepareFailure = { code: 'LISTING_DRAFT_STALE', detail: null };
+                break;
+              }
+              const payload = { ...draftPayload(dto, {}), catalogId: row.id };
+              const saved = await draftService.save(payload, 'publish-all-intent-refresh');
+              if (!DIGEST.test(saved.revision.revisionDigest) || saved.revision.revisionDigest === verifiedRevision) {
+                prepareFailure = { code: 'DRAFT_REVISION_NOT_REFRESHED', detail: null };
+                break;
+              }
+              prepared = saved.revision.revisionDigest;
+            } else if (dto.revision) {
               prepared = dto.revision.revisionDigest;
             } else {
               const chart = dto.sections.listing.conditionDescription.shopify;
