@@ -25,6 +25,7 @@ import {
   createListingDraftService,
   parseSaveListingDraftRequest,
 } from '../../server/listing-draft-service.js';
+import { findUnresolvedListingCreateFromArgv } from '../../server/migration-state-reader.js';
 import type { ListingWorkspaceDto } from '../../server/listing-workspace-reader.js';
 import {
   applyListingCreateDescriptionTemplate,
@@ -643,6 +644,15 @@ describe('listing-lifecycle operator CLI — create', () => {
     ]);
     const dispatched = lastJson(world.stdout);
     expect(dispatched).toMatchObject({ status: 'dispatched-unresolved' });
+    const ledger = ['--migration-store', world.migrationDatabasePath];
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toMatchObject({
+      jobId: dispatched.jobId, attemptId: dispatched.attemptId, evidenceDigest: manifestDigest,
+      reservedAtUtc: expect.any(String),
+    });
+    expect(findUnresolvedListingCreateFromArgv(ledger, 'OTHER-SKU', true)).toBeNull();
+    const missing = ['--migration-store', world.migrationDatabasePath + '.missing'];
+    expect(() => findUnresolvedListingCreateFromArgv(missing, SKU, true)).toThrow('CREATE_LEDGER_UNAVAILABLE');
+    expect(findUnresolvedListingCreateFromArgv(missing, SKU)).toBeNull();
     const exactHtml = world.offerPayloads[0]?.listingDescription as string;
     world.setWorkspace(listedWorkspace(exactHtml));
 
@@ -668,6 +678,7 @@ describe('listing-lifecycle operator CLI — create', () => {
       resolution: 'resolved_existing',
       descriptionTemplate: { templateVersion: 'ucg-branded-v2', applied: true },
     });
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toBeNull();
   });
 
   it('fails closed for unsupported templates and requires exact raw HTML after create', async () => {

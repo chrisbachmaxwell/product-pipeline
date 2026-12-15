@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-14. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-15. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -346,6 +346,12 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-15 — Recover from used listing drafts and Shopify session rejections
+
+Publish All checks the exact SKU in the dispatch ledger when a previous attempt used the draft. An open attempt can only be checked via create reconciliation, without eBay writes. The app stops on uncertainty, an existing listing or an unresolved offer. A closed attempt can receive one new draft revision with the existing overrides and a fresh preflight. The individual listing page requires the operator to choose **Update draft & publish again** and uses the exact saved revision.
+
+After the API middleware refuses a request with HTTP 401, Unauthorized and `API_AUTH_REQUIRED`, the app requests a Shopify App Bridge session token and retries once. Other errors and ambiguous outcomes do not qualify for that retry. If the session cannot be verified, reopen ProductPipeline inside Shopify Admin.
+
 ### 2026-12-14: Record eBay payments when importing new paid orders
 
 Include one successful external eBay sale in the Shopify order creation request and bind it to the version 4 import manifest. Derive the amount from net merchandise and shipping in USD, accounting for discounts and multi-unit lines. Shopify derives the paid status from the transaction. Other statuses retain the previous pending behavior. The existing order identity, duplicate checks and single dispatch still apply. No existing orders are changed. See [order import](docs/ORDER_IMPORT.md).
@@ -353,6 +359,10 @@ Include one successful external eBay sale in the Shopify order creation request 
 ### 2026-12-14: Include buyer-paid shipping on new eBay imports
 
 The order importer previously sent item prices and a shipping address but omitted the delivery charge. The proposed fix adds one net shipping line to Shopify and the approved import manifest. Fixture tests cover paid, discounted, free, missing, multi-line and invalid delivery amounts. This applies to new imports only. Existing orders and payment transactions require separate accounting review.
+
+### 2026-12-09: Publish All recovery proposal (incident #278)
+
+PR #279 identified two reasons an already-used draft could stall. The refresh stopped on the first stale save or catalog failure, and the batch could skip an earlier open attempt outside the bounded startup sweep. The proposed change added a bounded retry, a check of the earlier attempt and regression tests with a temporary draft store.
 
 ### 2026-12-01: Select the fulfillment policy by eBay listing price
 

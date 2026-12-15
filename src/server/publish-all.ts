@@ -40,6 +40,7 @@ import {
   findUnresolvedListingCreateRecoveryFromArgv,
   readIncidentLedgerSignalsFromArgv,
 } from './migration-state-reader.js';
+import { priorCreateBlocker, UNRESOLVED_CREATE_STUCK_MS } from './publish-replay.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from './order-import-trigger.js';
 
 const SKU_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -288,9 +289,6 @@ export type PublishAllDependencies = Readonly<{
   /** SKUs whose create dispatched but never resolved, older than an hour. */
   agingUnresolvedCreateSkus?: () => ReadonlySet<string>;
 }>;
-
-/** A create unresolved this long is stuck, not in flight (watchdog L76). */
-const UNRESOLVED_CREATE_STUCK_MS = 60 * 60_000;
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -1233,20 +1231,49 @@ export function startPublishAllRun(
         // A refresh save binds the item to a NEW revision, and so to a new
         // manifest and a new intent (one manifest digest is one intent
         // forever). It keeps every override (draftPayload carries them).
+        // Incident #278: a refused refresh save dead-ended the item in "A
+        // previous attempt already used this draft — open the item and
+        // publish from there". Like the prepare step (L134, L106), a stale
+        // refusal re-reads at once and a catalog-side refusal re-reads after
+        // the census pause; the last refusal code is kept for the reason.
+        let refreshRefusal: string | null = null;
         const refreshRevision = async (actor: string): Promise<boolean> => {
-          try {
-            const dto = await draftService.get(row.id);
-            const payload = draftPayload(dto, {});
-            (payload as { catalogId: unknown }).catalogId = row.id;
-            const saved = await draftService.save(payload, actor);
-            revisionDigest = saved.revision.revisionDigest;
-            return true;
-          } catch (error) {
-            const refused = error instanceof Error && 'code' in error
-              ? String((error as { code: unknown }).code) : 'unavailable';
-            warn(`[Publish All] draft refresh for ${sku} was refused (${refused})`);
-            return false;
+          refreshRefusal = null;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const dto = await draftService.get(row.id);
+              const payload = draftPayload(dto, {});
+              (payload as { catalogId: unknown }).catalogId = row.id;
+              const saved = await draftService.save(payload, actor);
+              if (!DIGEST.test(saved.revision.revisionDigest) || saved.revision.revisionDigest === revisionDigest) {
+                refreshRefusal = 'DRAFT_REVISION_NOT_REFRESHED';
+                return false;
+              }
+              revisionDigest = saved.revision.revisionDigest;
+              refreshRefusal = null;
+              return true;
+            } catch (error) {
+              const failure = draftFailure(error);
+              refreshRefusal = failure.code;
+              warn(`[Publish All] draft refresh for ${sku} was refused (${failure.code}`
+                + `${failure.detail ? `: ${failure.detail}` : ''})`);
+              if (attempt > 0) return false;
+              if (failure.code === 'LISTING_DRAFT_STALE') {
+                step('Re-reading the item after its details changed');
+                continue;
+              }
+              if (!catalogMayRecover(failure) || catalogDown) return false;
+              step('Waiting for the store to accept reads again');
+              await sleep(CATALOG_REREAD_PAUSE_MS);
+              try {
+                await refreshSnapshot();
+              } catch {
+                catalogDown = true;
+                return false;
+              }
+            }
           }
+          return false;
         };
         // Incident #235: eBay refused the create because it names an item
         // specific missing that the gate did not ask for. The agent writes
@@ -1325,6 +1352,8 @@ export function startPublishAllRun(
         // ledger is refreshed the same way (below).
         let transientRetried = false;
         let aspectRepairTried = false;
+        // Why a replay-denied item could not be refreshed (incident #278).
+        let replayBlocker: string | null = null;
         for (let providerTry = 0; providerTry < 3; providerTry += 1) {
           for (let pass = 0; pass < 2; pass += 1) {
             step('Pausing 40s before publishing (Shopify rate limit)');
@@ -1338,15 +1367,19 @@ export function startPublishAllRun(
               : null;
             if (pass > 0 || deniedCode === null) break;
             if (deniedCode === 'CREATE_INTENT_ALREADY_RECORDED') {
-              // An earlier attempt used this exact draft. Dispatch reached
-              // the intent check, so its fresh capture found nothing of the
-              // item on eBay; with no open create on the ledger the earlier
-              // attempt is fully closed, and only a new revision can
-              // publish (incident #212).
-              if (findUnresolvedCreate(sku) !== null) break;
+              step('Checking the previous publish attempt');
+              replayBlocker = await priorCreateBlocker({
+                catalogId: row.id, sku, revisionDigest, dispatchArgv, reconcileArgv, runStep,
+                lookup: dependencies.findUnresolvedCreate,
+              });
+              if (replayBlocker !== null) break;
               warn(`[Publish All] ${sku}: an earlier attempt used this draft; refreshing it once`);
               step('An earlier attempt used this draft — refreshing it');
-              if (!await refreshRevision('publish-all-intent-refresh')) break;
+              if (!await refreshRevision('publish-all-intent-refresh')) {
+                replayBlocker = 'A previous attempt already used this draft and refreshing it was refused '
+                  + `(${refreshRefusal ?? 'unavailable'}) — the next run retries it.`;
+                break;
+              }
             } else {
               if (!DISPATCH_RECHECK_CODES.has(deniedCode) || findUnresolvedCreate(sku) !== null) break;
               warn(`[Publish All] dispatch refused ${sku}: ${deniedCode}; re-checking once`);
@@ -1456,7 +1489,8 @@ export function startPublishAllRun(
           record({ sku, title, status: 'published', listingId, ...(notes.length > 0 ? { reason: notes.join(' ') } : {}) });
           info(`[Publish All] ${sku} live as ${listingId}`);
         } else if (dispatched.json?.code === 'CREATE_INTENT_ALREADY_RECORDED') {
-          record({ sku, title, status: 'skipped', reason: 'A previous attempt already used this draft — open the item and publish from there.' });
+          record({ sku, title, status: 'skipped', reason: replayBlocker
+            ?? 'The refreshed draft was also refused as already used — the next run retries it.' });
         } else if (deniedCode === 'CREATE_TARGET_ALREADY_LISTED') {
           record({ sku, title, status: 'skipped', reason: 'Already listed on eBay.' });
         } else {
