@@ -354,6 +354,10 @@ Include one successful external eBay sale in the Shopify order creation request 
 
 The order importer previously sent item prices and a shipping address but omitted the delivery charge. The proposed fix adds one net shipping line to Shopify and the approved import manifest. Fixture tests cover paid, discounted, free, missing, multi-line and invalid delivery amounts. This applies to new imports only. Existing orders and payment transactions require separate accounting review.
 
+### 2026-12-09: Publish All recovery proposal (incident #278)
+
+PR #279 identified two reasons an already-used draft could stall. The refresh stopped on the first stale save or catalog failure, and the batch could skip an earlier open attempt outside the bounded startup sweep. The proposed change added a bounded retry, a check of the earlier attempt and regression tests with a temporary draft store.
+
 ### 2026-12-01: Select the fulfillment policy by eBay listing price
 
 New eBay listings priced at $100 USD or less use fulfillment policy `297085894011`. Prices above $100 use `300881104011`. Preflight and dispatch bind the selected policy to the exact Shopify price in the publish manifest. Reconciliation still verifies older jobs against their original approval digest.
