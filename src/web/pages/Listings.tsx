@@ -38,6 +38,7 @@ import {
   listingStatusTone,
   verifiedListingImageUrl,
   formatElapsed,
+  publishProgressTitle,
 } from '../operator-ui';
 
 const PAGE_SIZE = 25;
@@ -72,6 +73,7 @@ const Listings: React.FC = () => {
     state: 'idle' | 'running' | 'finished' | 'stopped';
     totalReady: number;
     currentSku: string | null;
+    maintenanceSku?: string | null;
     currentStep?: string | null;
     stepStartedAtUtc?: string | null;
     stopReason: string | null;
@@ -163,7 +165,7 @@ const Listings: React.FC = () => {
     <Page
       title="Listings"
       primaryAction={{
-        content: publishAllRunning ? 'Publishing…' : 'Publish all ready',
+        content: publishAllRunning ? 'In progress…' : 'Publish all ready',
         loading: publishAllRunning || starting,
         disabled: publishAllRunning || starting || priorAttempts !== null,
         onAction: () => { void startPublishAll(); },
@@ -207,17 +209,15 @@ const Listings: React.FC = () => {
             <Text as="p">{publishAllError}</Text>
           </Banner>
         )}
-        {publishAll && publishAll.state !== 'idle'
-          && (publishAllRunning || publishAll.items.length > 0 || publishAll.stopReason) && (
+        {publishAll && publishAll.state !== 'idle' && (
           <Banner
             tone={publishAll.state === 'stopped' ? 'critical'
-              : publishAll.state === 'running' ? 'info' : hasIssues ? 'warning' : 'success'}
+              : publishAll.state === 'running' ? 'info' : hasIssues ? 'warning' : publishAll.totalReady === 0 ? 'info' : 'success'}
             title={publishAll.state === 'running'
-              ? (publishAll.currentSku
-                ? `Publishing ${publishAll.items.length + 1} of ${publishAll.totalReady} — ${publishAll.currentSku}`
-                : `Publishing — ${publishAll.items.length} of ${publishAll.totalReady} done`)
+              ? publishProgressTitle(publishAll)
               : publishAll.state === 'stopped'
                 ? 'Publish-all stopped'
+                : publishAll.totalReady === 0 ? 'No items were ready to publish'
                 : `Publish-all finished — ${published} published`
                   + (hasIssues ? `, ${skipped} skipped, ${failed} failed` : '')}
           >

@@ -238,6 +238,53 @@ describe('publish-all progress reporting', () => {
 });
 
 describe('publish-all stuck-create sweep', () => {
+  it.each(['shopify-user:123', 'schedule'])('separates sold-stock maintenance from the two ready lenses for %s', async (actor) => {
+    arm();
+    armRecovery();
+    const sold = 'HASSTUB32-U001';
+    const lenses = ['CAN70210-U762', '2187-U148'];
+    const rows = [{
+      id: CATALOG_ID, readyToList: false,
+      shopify: { sku: sold, title: 'Hasselblad extension tubes', available: 0, productStatus: 'ARCHIVED' },
+      audit: { attentionReasons: ['ebay_unpublished_artifact'] },
+    }, ...lenses.map((sku, i) => ({
+      id: CATALOG_ID + i, readyToList: true,
+      shopify: { sku, title: 'Lens', available: 1, productStatus: 'ACTIVE' },
+    }))];
+    const calls: string[][] = [];
+    const progress: ReturnType<typeof getPublishAllStatus>[] = [];
+    let maintenanceReads = 0;
+    const { run } = startPublishAllRun(actor, dependencies({
+      getSnapshot: async () => ({ rows }),
+      getCategoryAspects: async () => ({ available: true, aspects: [{ name: 'Brand', required: true }] }),
+      agingUnresolvedCreateSkus: () => { maintenanceReads += 1; return new Set([sold]); },
+      findUnresolvedCreate: (sku) => sku === sold ? {
+        jobId: 'listing-create-job:1', attemptId: 'listing-create-attempt:1',
+        intentKey: `sha256:${'1'.repeat(64)}`, evidenceDigest: MANIFEST,
+      } : null,
+      findUnresolvedRecovery: () => null,
+      runStep: async (argv) => {
+        calls.push([...argv]);
+        progress.push(getPublishAllStatus());
+        if (argv[1] === 'reconcile-create') return { json: { status: 'unresolved' } };
+        if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
+        return { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+      },
+    }, [], calls));
+    await run;
+    expect(maintenanceReads).toBe(actor === 'schedule' ? 1 : 0);
+    expect(calls.filter((argv) => argv.includes(sold)).map((argv) => argv[1]))
+      .toEqual(actor === 'schedule' ? ['reconcile-create'] : []);
+    if (actor === 'schedule') {
+      expect(progress[0]).toMatchObject({ maintenanceSku: sold, currentSku: null, items: [], totalReady: 0 });
+    }
+    const createSteps = progress.filter((status) => status.maintenanceSku === null);
+    expect(createSteps.map((status) => status.currentSku)).toEqual([lenses[0], lenses[0], lenses[1], lenses[1]]);
+    expect(createSteps.every((status) => status.totalReady === 2)).toBe(true);
+    expect(getPublishAllStatus()).toMatchObject({ state: 'finished', currentSku: null, maintenanceSku: null,
+      items: lenses.map((sku) => ({ sku, status: 'published' })) });
+  });
+
   it('reconciles a create stuck over an hour even when eBay holds no leftover data', async () => {
     arm();
     armRecovery();
@@ -253,7 +300,7 @@ describe('publish-all stuck-create sweep', () => {
     }, saves, calls);
     const initialSnapshot = configured.getSnapshot!;
     let forcedRefreshes = 0;
-    const { run } = startPublishAllRun('test', {
+    const { run } = startPublishAllRun('schedule', {
       ...configured,
       refreshSnapshot: async () => {
         forcedRefreshes += 1;
@@ -290,7 +337,7 @@ describe('publish-all stuck-create sweep', () => {
     const lookedUp: string[] = [];
     const pauses: number[] = [];
     let forcedRefreshes = 0;
-    const { run } = startPublishAllRun('test', dependencies({
+    const { run } = startPublishAllRun('schedule', dependencies({
       getSnapshot: async () => ({ rows: [...unsupported, recoverable] }),
       refreshSnapshot: async () => { forcedRefreshes += 1; return { rows: [] }; },
       findUnresolvedCreate: (sku) => { lookedUp.push(sku); return sku === 'RECOVER-ME' ? source : null; },
@@ -326,7 +373,7 @@ describe('publish-all stuck-create sweep', () => {
       intentKey: `sha256:${'1'.repeat(64)}`, evidenceDigest: `sha256:${'2'.repeat(64)}`,
     };
     let forcedRefreshes = 0;
-    const { run } = startPublishAllRun('test', dependencies({
+    const { run } = startPublishAllRun('schedule', dependencies({
       getSnapshot: async () => ({ rows: [{
         id: CATALOG_ID,
         readyToList: false,
@@ -370,7 +417,7 @@ describe('publish-all stuck-create sweep', () => {
       audit: { attentionReasons: ['ebay_unpublished_artifact' as const] },
     }));
     let forcedRefreshes = 0;
-    const { run } = startPublishAllRun('test', {
+    const { run } = startPublishAllRun('schedule', {
       ...base,
       getSnapshot: async () => ({ rows: [...unsupported, ...initial.rows] }),
       refreshSnapshot: async () => { forcedRefreshes += 1; return initial; },

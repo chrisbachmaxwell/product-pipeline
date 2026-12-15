@@ -214,7 +214,9 @@ The catalog refreshes automatically. Open a row to see its mapping, listing fiel
 1. In **Listings**, choose **Publish all ready**. Review the SKUs under **Verify previous eBay attempts?**
 2. Choose **Verify & publish all ready** only if you want to publish the entire ready batch. **Cancel** leaves the batch untouched.
 3. ProductPipeline checks each previous attempt twice, 30 seconds apart. Both checks must find no listing, offer or inventory record before ProductPipeline can close the previous attempt as missing and prepare a fresh draft.
-4. Check the results. Only a verified eBay listing counts as published. If a row is skipped, read its reason before trying again.`,
+4. Check the results. Only a verified eBay listing counts as published. If a row is skipped, read its reason before trying again.
+
+A scheduled check can mention a sold SKU while checking old eBay data. The banner labels these checks separately. Manual publishing processes the ready queue only.`,
   },
   {
     question: 'What does Save draft change?',

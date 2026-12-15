@@ -168,6 +168,7 @@ export type PublishAllStatus = Readonly<{
   startedBy: string | null;
   totalReady: number;
   currentSku: string | null;
+  maintenanceSku: string | null;
   /** Plain-language description of what the run is doing right now. */
   currentStep: string | null;
   /** When currentStep began, so the UI can show how long it has taken. */
@@ -184,6 +185,7 @@ type MutableStatus = {
   startedBy: string | null;
   totalReady: number;
   currentSku: string | null;
+  maintenanceSku: string | null;
   currentStep: string | null;
   stepStartedAtUtc: string | null;
   items: PublishAllItem[];
@@ -192,7 +194,7 @@ type MutableStatus = {
 
 const status: MutableStatus = {
   state: 'idle', startedAtUtc: null, finishedAtUtc: null, startedBy: null,
-  totalReady: 0, currentSku: null, currentStep: null, stepStartedAtUtc: null,
+  totalReady: 0, currentSku: null, maintenanceSku: null, currentStep: null, stepStartedAtUtc: null,
   items: [], stopReason: null,
 };
 
@@ -672,6 +674,7 @@ export function startPublishAllRun(
   status.finishedAtUtc = null;
   status.startedBy = startedBy;
   status.totalReady = 0;
+  status.maintenanceSku = null;
   status.currentSku = null;
   status.currentStep = 'Loading your store';
   status.stepStartedAtUtc = now();
@@ -800,22 +803,23 @@ export function startPublishAllRun(
     try {
       const draftService = await draftServicePromise;
       const snapshot = await getSnapshot();
-      // Sweep (a) rows carrying leftover eBay data and (b) rows whose create
-      // has sat unresolved over an hour with NO leftover data: nothing else
-      // ever reconciles those, so their watchdog warning would never clear.
-      // The reconcile ceremony is zero-write; it closes the job as missing
-      // or existing, and an unpublished offer goes through the recovery chain.
+      // Manual Publish all ready only acts on ready rows. Catalog-wide
+      // maintenance can encounter archived and sold-out items, and belongs
+      // to the scheduled run. Per-item verification below stays in both.
+      const scheduled = startedBy === 'schedule';
       let stuckSkus: ReadonlySet<string> = new Set();
-      try {
-        stuckSkus = agingUnresolvedCreateSkus();
-      } catch {
-        // Best-effort; the watchdog keeps showing the warning.
+      if (scheduled) {
+        try {
+          stuckSkus = agingUnresolvedCreateSkus();
+        } catch {
+          // Best-effort. The watchdog keeps showing the warning.
+        }
       }
-      const possibleWedged = snapshot.rows.filter(
+      const possibleWedged = scheduled ? snapshot.rows.filter(
         (row): row is SnapshotRow & { shopify: { sku: string; title: string } } =>
           row.shopify !== null
           && (row.audit?.attentionReasons?.includes('ebay_unpublished_artifact') === true
-            || stuckSkus.has(row.shopify.sku)));
+            || stuckSkus.has(row.shopify.sku))) : [];
       // The catalog's artifact reason is intentionally broad. Only a row with
       // an exact unresolved ProductPipeline create and a bound draft revision
       // can enter the existing recovery ceremony. Select those executable
@@ -847,11 +851,11 @@ export function startPublishAllRun(
         }
       }
       for (const candidate of recoveryCandidates) {
-        status.currentSku = candidate.row.shopify.sku;
-        step('Re-checking an earlier publish attempt that never finished');
+        status.maintenanceSku = candidate.row.shopify.sku;
+        step('Checking for leftover eBay data before selecting items to publish');
         await sweepResidue(candidate);
       }
-      status.currentSku = null;
+      status.maintenanceSku = null;
       if (recoveryCandidates.length > 0) step('Reloading your store');
       const freshSnapshot = recoveryCandidates.length > 0 ? await refreshSnapshot() : snapshot;
       const ready = readyRows(freshSnapshot.rows, maxItems);
@@ -1599,6 +1603,7 @@ export function startPublishAllRun(
       warn(`[Publish All] crashed: ${status.stopReason}`);
     } finally {
       status.currentSku = null;
+      status.maintenanceSku = null;
       step(null);
       status.finishedAtUtc = now();
       releasePublishLock();
