@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-14. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-15. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,12 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-15 — Recover from used listing drafts and Shopify session rejections
+
+Publish All checks the exact SKU in the dispatch ledger when a previous attempt used the draft. An open attempt can only be checked via create reconciliation, without eBay writes. The app stops on uncertainty, an existing listing or an unresolved offer. A closed attempt can receive one new draft revision with the existing overrides and a fresh preflight. The individual listing page requires the operator to choose **Update draft & publish again** and uses the exact saved revision.
+
+After the API middleware refuses a request with HTTP 401, Unauthorized and `API_AUTH_REQUIRED`, the app requests a Shopify App Bridge session token and retries once. Other errors and ambiguous outcomes do not qualify for that retry. If the session cannot be verified, reopen ProductPipeline inside Shopify Admin.
 
 ### 2026-12-14: Record eBay payments when importing new paid orders
 

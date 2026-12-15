@@ -456,12 +456,12 @@ export async function readConfiguredMigrationState(options: {
 export function findUnresolvedListingCreateFromArgv(
   argv: readonly string[] | null | undefined,
   sku: string,
+  strict = false,
 ): UnresolvedListingCreateProjection | null {
   const entries = argv ?? [];
   const index = entries.indexOf('--migration-store');
   const databasePath = index >= 0 ? entries[index + 1] : undefined;
-  if (typeof databasePath !== 'string' || databasePath.length === 0) return null;
-  return findUnresolvedListingCreateReadOnly({ databasePath, sku });
+  return findUnresolvedListingCreateReadOnly({ databasePath: databasePath ?? '', sku, strict });
 }
 
 /**

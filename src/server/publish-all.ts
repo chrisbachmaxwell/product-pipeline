@@ -40,6 +40,7 @@ import {
   findUnresolvedListingCreateRecoveryFromArgv,
   readIncidentLedgerSignalsFromArgv,
 } from './migration-state-reader.js';
+import { priorCreateBlocker, UNRESOLVED_CREATE_STUCK_MS } from './publish-replay.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from './order-import-trigger.js';
 
 const SKU_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -288,9 +289,6 @@ export type PublishAllDependencies = Readonly<{
   /** SKUs whose create dispatched but never resolved, older than an hour. */
   agingUnresolvedCreateSkus?: () => ReadonlySet<string>;
 }>;
-
-/** A create unresolved this long is stuck, not in flight (watchdog L76). */
-const UNRESOLVED_CREATE_STUCK_MS = 60 * 60_000;
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -562,24 +560,6 @@ function draftSkipReason(failure: DraftFailure | null, catalogDown: boolean): st
       + ' — the next run retries it.';
   }
   return `The draft could not be prepared (${code}${detail}) — the item is not eligible for a local draft.`;
-}
-
-/**
- * Incident #278: the skip reason for a draft an earlier attempt already
- * used. It names what stopped the automatic refresh, so a repeat is
- * diagnosable; publishing by hand goes through the same gates.
- */
-export function replayDeniedReason(blocker: 'open' | 'refresh' | null, refusal: string | null): string {
-  if (blocker === 'open') {
-    return 'A previous attempt already used this draft and is still open on the ledger after a re-check '
-      + '(nothing is on eBay yet) — the next run re-checks it.';
-  }
-  if (blocker === 'refresh') {
-    return `A previous attempt already used this draft and refreshing it was refused (${refusal ?? 'unavailable'}) `
-      + '— the next run retries it.';
-  }
-  return 'A previous attempt already used this draft, and the refreshed draft was refused the same way '
-    + '— the next run retries it.';
 }
 
 /**
@@ -1265,6 +1245,10 @@ export function startPublishAllRun(
               const payload = draftPayload(dto, {});
               (payload as { catalogId: unknown }).catalogId = row.id;
               const saved = await draftService.save(payload, actor);
+              if (!DIGEST.test(saved.revision.revisionDigest) || saved.revision.revisionDigest === revisionDigest) {
+                refreshRefusal = 'DRAFT_REVISION_NOT_REFRESHED';
+                return false;
+              }
               revisionDigest = saved.revision.revisionDigest;
               refreshRefusal = null;
               return true;
@@ -1369,7 +1353,7 @@ export function startPublishAllRun(
         let transientRetried = false;
         let aspectRepairTried = false;
         // Why a replay-denied item could not be refreshed (incident #278).
-        let replayBlocker: 'open' | 'refresh' | null = null;
+        let replayBlocker: string | null = null;
         for (let providerTry = 0; providerTry < 3; providerTry += 1) {
           for (let pass = 0; pass < 2; pass += 1) {
             step('Pausing 40s before publishing (Shopify rate limit)');
@@ -1383,29 +1367,17 @@ export function startPublishAllRun(
               : null;
             if (pass > 0 || deniedCode === null) break;
             if (deniedCode === 'CREATE_INTENT_ALREADY_RECORDED') {
-              // An earlier attempt used this exact draft. Dispatch reached
-              // the intent check, so its fresh capture found nothing of the
-              // item on eBay; with no open create on the ledger the earlier
-              // attempt is fully closed, and only a new revision can
-              // publish (incident #212).
-              // Incident #278: an attempt still open on the ledger used to
-              // end the item here with a manual instruction. The same
-              // zero-write reconcile the startup sweep runs (L96) re-checks
-              // it now — the startup sweep only sees the 20 newest open
-              // creates — and the refresh proceeds only once it is closed.
-              const open = findUnresolvedCreate(sku);
-              if (open !== null) {
-                step('An earlier attempt is still open — re-checking it on eBay');
-                await sweepResidue({ row, source: open, revisionDigest });
-                if (findUnresolvedCreate(sku) !== null) {
-                  replayBlocker = 'open';
-                  break;
-                }
-              }
+              step('Checking the previous publish attempt');
+              replayBlocker = await priorCreateBlocker({
+                catalogId: row.id, sku, revisionDigest, dispatchArgv, reconcileArgv, runStep,
+                lookup: dependencies.findUnresolvedCreate,
+              });
+              if (replayBlocker !== null) break;
               warn(`[Publish All] ${sku}: an earlier attempt used this draft; refreshing it once`);
               step('An earlier attempt used this draft — refreshing it');
               if (!await refreshRevision('publish-all-intent-refresh')) {
-                replayBlocker = 'refresh';
+                replayBlocker = 'A previous attempt already used this draft and refreshing it was refused '
+                  + `(${refreshRefusal ?? 'unavailable'}) — the next run retries it.`;
                 break;
               }
             } else {
@@ -1517,7 +1489,8 @@ export function startPublishAllRun(
           record({ sku, title, status: 'published', listingId, ...(notes.length > 0 ? { reason: notes.join(' ') } : {}) });
           info(`[Publish All] ${sku} live as ${listingId}`);
         } else if (dispatched.json?.code === 'CREATE_INTENT_ALREADY_RECORDED') {
-          record({ sku, title, status: 'skipped', reason: replayDeniedReason(replayBlocker, refreshRefusal) });
+          record({ sku, title, status: 'skipped', reason: replayBlocker
+            ?? 'The refreshed draft was also refused as already used — the next run retries it.' });
         } else if (deniedCode === 'CREATE_TARGET_ALREADY_LISTED') {
           record({ sku, title, status: 'skipped', reason: 'Already listed on eBay.' });
         } else {

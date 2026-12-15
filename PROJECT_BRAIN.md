@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-15 listing publish recovery
+
+Incident #278 affected CAN70210-U762 and 2187-U148. The fix incorporates #279 and separates the previous-attempt check from eBay cleanup. Both listing pages can recover from an API authentication rejection through App Bridge. Tests use a temporary store, the real auth middleware with a fixture verifier and simulated provider responses. The exact live session error and the two listings' current eBay status remain unverified. Check the next operator-initiated run before attributing either SKU to a particular refusal.
+
 ### 2026-12-14 order import investigation
 
 Railway reported `a4f6294c` with buyer-paid delivery on new imports. A Shopify read showed that prior ProductPipeline orders could say Paid with zero received and no transaction. Earlier Marketplace Connect examples carried an `ebay` successful sale. The operator authorized payment recording for new orders only. The [order import fixtures](src/order-import-admin/__tests__/order-import-admin.test.ts) cover the change. Verify the next natural paid order against eBay, including shipping when charged. Never replay an existing order for verification.
@@ -888,3 +892,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L146 (2026-12-14, eBay payment recording).** A Shopify Paid badge alone does not prove a recorded transaction. Include an external sale inside the existing single order creation request for fresh paid orders. Match the net item and shipping prices actually sent. eBay line cost includes the entire quantity and its buyer total can include marketplace tax. Verify the transaction, received amount and outstanding balance separately. No historical payment writes or reimports.
 
 - **L147 (2026-12-09, incident #278 — spent draft recovery).** Publish All skipped both affected SKUs after a previous attempt used the same draft. A stale save, a catalog read failure or an earlier unresolved create could all lead to the same manual instruction. The startup sweep sees only a bounded set of unresolved creates. Inspect the exact SKU before trying a refreshed revision and keep the previous attempt’s revision until its outcome is known. A second preflight is required. See [PR #279](https://github.com/chrisbachmaxwell/product-pipeline/pull/279) and the [regression tests](src/server/publish-all-intent-refresh.test.ts).
+
+- **L148 (2026-12-15, publish retries).** The API authentication middleware rejects unauthenticated requests before any handler runs. Only its exact 401 response permits a single retry with a fresh App Bridge token. A used draft needs separate proof. Read the dispatch ledger strictly, stop on read failure, and keep the recheck separate from cleanup because cleanup can delete eBay data. A new revision needs its own preflight. For individual publish, retain the digest returned by the approved save so a later edit cannot replace it.

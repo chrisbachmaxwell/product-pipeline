@@ -7,6 +7,7 @@ import {
   findUnresolvedListingCreateRecoveryFromArgv,
 } from '../migration-state-reader.js';
 import { apiPrincipal } from '../middleware/auth.js';
+import { priorCreateBlocker } from '../publish-replay.js';
 import { releasePublishLock, tryAcquirePublishLock } from '../publish-all.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from '../order-import-trigger.js';
 
@@ -276,6 +277,19 @@ export function createListingPublishRouter(dependencies: Readonly<{
           const code = typeof dispatched.json?.code === 'string' ? dispatched.json.code : 'no-summary';
           const field = typeof dispatched.json?.field === 'string' ? dispatched.json.field : null;
           warn(`[Listing Publish] dispatch refused ${sku}: ${code}${field ? ` field=${field}` : ''}`);
+          if (code === 'CREATE_INTENT_ALREADY_RECORDED') {
+            // The click approved only the revision we just checked. Let the
+            // operator explicitly approve any replacement via the draft UI.
+            const blocker = await priorCreateBlocker({
+              ...values, dispatchArgv, reconcileArgv, runStep, lookup: dependencies.lookupUnresolvedCreate,
+            });
+            res.status(409).json({
+              error: blocker ?? 'An earlier attempt used this draft. Update it before publishing again.',
+              code: blocker === null ? 'PUBLISH_DRAFT_SPENT' : 'PUBLISH_PRIOR_BLOCKED',
+              stage: 'dispatch',
+            });
+            return;
+          }
           res.status(422).json({ error: 'Dispatch refused', code, field, stage: 'dispatch' });
           return;
         }

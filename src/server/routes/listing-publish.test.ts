@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writerQuarantineMiddleware } from '../../safety/writer-quarantine.js';
-import type { ApiPrincipal } from '../middleware/auth.js';
+import { apiClient } from '../../web/hooks/useApi.js';
+import { createApiKeyAuth, type ApiPrincipal } from '../middleware/auth.js';
 import { listingDraftJsonParser, listingDraftJsonErrorHandler } from './listing-drafts.js';
 import { createListingPublishRouter } from './listing-publish.js';
 
@@ -142,6 +143,62 @@ describe('listing publish route', () => {
     expect(h.calls[0]).toContain(CATALOG_ID);
     expect(h.calls[1]).toContain(MANIFEST);
     expect(h.calls[1].join(' ')).not.toContain('{');
+  });
+
+  it('recovers an expired Shopify session before any handler runs and only dispatches once', async () => {
+    const app = express();
+    const verify = vi.fn(async (token: string) => token === 'fresh.session.token' ? principal('shopify_session') : null);
+    app.use('/api', createApiKeyAuth({ production: () => true, testMode: () => false, sessionTokenVerifier: verify }));
+    app.use('/api', writerQuarantineMiddleware);
+    app.post('/api/listing-publish', listingDraftJsonParser);
+    const calls: string[] = [];
+    app.use(createListingPublishRouter({
+      preflightArgv: PREFLIGHT, dispatchArgv: DISPATCH, refreshCatalog: async () => undefined,
+      runStep: async (argv) => {
+        calls.push(argv[1]!);
+        return { json: argv[1] === 'preflight-create' ? { manifestDigest: MANIFEST }
+          : { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+      },
+    }));
+    const origin = await listen(app);
+    const idToken = vi.fn(async () => 'fresh.session.token');
+    vi.stubGlobal('window', { location: { origin }, shopify: { idToken } });
+    try {
+      await expect(apiClient.post('/listing-publish', validBody)).resolves.toMatchObject({ listingId: '147000000001' });
+      expect(idToken).toHaveBeenCalledTimes(1);
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual(['preflight-create', 'dispatch-create']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('offers a draft update for a closed prior attempt without approving another dispatch', async () => {
+    const h = harness({
+      kind: 'shopify_session',
+      preflightJson: { status: 'preview', manifestDigest: MANIFEST },
+      dispatchJson: { status: 'denied', code: 'CREATE_INTENT_ALREADY_RECORDED' },
+    });
+    const response = await post(h.app, '/api/listing-publish', validBody);
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ code: 'PUBLISH_DRAFT_SPENT' });
+    expect(h.calls.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create']);
+  });
+
+  it('does not offer a replacement or run cleanup for an unresolved earlier publish', async () => {
+    const h = harness({
+      kind: 'shopify_session',
+      preflightJson: { status: 'preview', manifestDigest: MANIFEST },
+      dispatchJson: { status: 'denied', code: 'CREATE_INTENT_ALREADY_RECORDED' },
+      unresolvedCreate: UNRESOLVED_CREATE,
+      reconcileJson: { ...UNRESOLVED_CREATE, command: 'reconcile', action: 'create', externalWritesPerformed: 0,
+        status: 'unresolved', unresolvedCode: 'CREATE_OFFER_UNPUBLISHED', offerId: '1234' },
+    });
+    const response = await post(h.app, '/api/listing-publish', validBody);
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ code: 'PUBLISH_PRIOR_BLOCKED' });
+    expect(h.calls.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create', 'reconcile']);
+    expect(h.calls[2]).toEqual(expect.arrayContaining([UNRESOLVED_CREATE.jobId, UNRESOLVED_CREATE.attemptId, REVISION]));
   });
 
   it('automatically reconciles an interrupted publish that returned no offer ID', async () => {

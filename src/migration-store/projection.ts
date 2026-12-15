@@ -322,6 +322,7 @@ export type UnresolvedListingCreateProjection = Readonly<{
   attemptId: string;
   intentKey: string;
   evidenceDigest: string;
+  reservedAtUtc?: string;
 }>;
 
 export type UnresolvedListingCreateRecoveryProjection = Readonly<{
@@ -339,7 +340,13 @@ export type UnresolvedListingCreateRecoveryProjection = Readonly<{
 export function findUnresolvedListingCreateReadOnly(input: {
   databasePath: string;
   sku: string;
+  /** A replay decision must distinguish no open job from a failed read. */
+  strict?: boolean;
 }): UnresolvedListingCreateProjection | null {
+  function unavailable(): null {
+    if (input.strict) throw new Error('CREATE_LEDGER_UNAVAILABLE');
+    return null;
+  }
   const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
   const SHA256 = /^sha256:[0-9a-f]{64}$/;
   if (
@@ -353,14 +360,14 @@ export function findUnresolvedListingCreateReadOnly(input: {
     || input.sku.length === 0
     || input.sku.length > 128
   ) {
-    return null;
+    return unavailable();
   }
   try {
     const database = new Database(input.databasePath, { readonly: true, fileMustExist: true });
     try {
       const row = database.prepare(
         'SELECT j.job_id AS jobId, a.attempt_id AS attemptId, j.intent_key AS intentKey, '
-        + 'j.approval_evidence_digest AS evidenceDigest '
+        + 'j.approval_evidence_digest AS evidenceDigest, j.reserved_at_utc AS reservedAtUtc '
         + 'FROM execution_jobs j '
         + 'JOIN external_identities e ON e.identity_key = j.target_identity_key '
         + 'JOIN intent_attempts a ON a.job_id = j.job_id '
@@ -375,14 +382,17 @@ export function findUnresolvedListingCreateReadOnly(input: {
         || typeof attemptId !== 'string' || !SAFE_ID.test(attemptId)
         || typeof intentKey !== 'string' || !SHA256.test(intentKey)
         || typeof evidenceDigest !== 'string' || !SHA256.test(evidenceDigest)) {
-        return null;
+        return unavailable();
       }
-      return Object.freeze({ jobId, attemptId, intentKey, evidenceDigest });
+      return Object.freeze({
+        jobId, attemptId, intentKey, evidenceDigest,
+        ...(input.strict && typeof row.reservedAtUtc === 'string' ? { reservedAtUtc: row.reservedAtUtc } : {}),
+      });
     } finally {
       database.close();
     }
   } catch {
-    return null;
+    return unavailable();
   }
 }
 

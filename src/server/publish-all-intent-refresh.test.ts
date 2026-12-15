@@ -140,7 +140,7 @@ function arm(): void {
 
 function armRecovery(): void {
   const store = ['--migration-store', '/tmp/unused-migration.sqlite'];
-  process.env.PUBLISH_RECONCILE_ARGV = JSON.stringify(['cli.js', 'reconcile', '--job-id', '{jobId}',
+  process.env.PUBLISH_RECONCILE_ARGV = JSON.stringify(['cli.js', 'reconcile', '--action', 'create', '--job-id', '{jobId}',
     '--attempt-id', '{attemptId}', '--revision-digest', '{revisionDigest}', ...store]);
   process.env.PUBLISH_RECOVER_ARGV = JSON.stringify(['cli.js', 'recover-create', '--job-id', '{jobId}', ...store]);
   process.env.PUBLISH_RECOVER_RECONCILE_ARGV = JSON.stringify(['cli.js', 'recover-reconcile',
@@ -152,6 +152,12 @@ const OPEN = {
   jobId: 'listing-create-job:278', attemptId: 'listing-create-attempt:278',
   intentKey: `sha256:${'7'.repeat(64)}`, evidenceDigest: MANIFEST,
 };
+
+const CHECK = {
+  command: 'reconcile', action: 'create', jobId: OPEN.jobId, attemptId: OPEN.attemptId,
+  externalWritesPerformed: 0, listingId: null, offerId: null,
+};
+const MISSING = { ...CHECK, status: 'reconciled', resolution: 'confirmed_missing', effect: 'created_state_absent' };
 
 describe('publish-all replay-denied draft refresh (incident #278)', () => {
   it('refreshes an unchanged spent draft into a new revision and publishes it', async () => {
@@ -198,9 +204,12 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     expect(steps.filter((argv) => argv[1] === 'dispatch-create')).toHaveLength(1);
   });
 
-  it('re-checks an earlier attempt still open on the ledger, then refreshes and publishes', async () => {
+  it('re-checks an older attempt when absence confirmation is armed, then refreshes and publishes', async () => {
     arm();
     armRecovery();
+    process.env.PUBLISH_RECONCILE_ARGV = JSON.stringify([
+      ...JSON.parse(process.env.PUBLISH_RECONCILE_ARGV!), '--accept-absent',
+    ]);
     let open = true;
     const revisions: string[] = [];
     const base = harness(() => false, (revisionDigest) => {
@@ -209,14 +218,14 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     });
     const dependencies: PublishAllDependencies = {
       ...base.dependencies,
-      findUnresolvedCreate: () => (open ? OPEN : null),
+      findUnresolvedCreate: () => (open ? { ...OPEN, reservedAtUtc: '2026-01-01T00:00:00.000Z' } : null),
       findUnresolvedRecovery: () => null,
       runStep: async (argv) => {
         if (argv[1] === 'reconcile') {
           base.steps.push([...argv]);
           // The zero-write reconcile closes the earlier attempt as missing.
           open = false;
-          return { json: { status: 'reconciled', resolution: 'confirmed_missing' } };
+          return { json: MISSING };
         }
         return base.dependencies.runStep!(argv);
       },
@@ -225,6 +234,7 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     await run;
     expect(getPublishAllStatus().items[0]).toMatchObject({ status: 'published', listingId: '147000000280' });
     const reconcile = base.steps.find((argv) => argv[1] === 'reconcile')!;
+    expect(reconcile).toContain('--accept-absent');
     expect(reconcile).toContain(OPEN.jobId);
     expect(reconcile).toContain(revisions[0]);
     expect(base.steps.map((argv) => argv[1])).toEqual([
@@ -232,7 +242,7 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     expect(base.saves).toEqual(['publish-all', 'publish-all-intent-refresh']);
   });
 
-  it('never refreshes while the earlier attempt stays open, and says the next run re-checks it', async () => {
+  it('never refreshes or cleans up an unpublished offer from the replay path', async () => {
     arm();
     armRecovery();
     const base = harness(() => false, () => DENIED);
@@ -243,7 +253,7 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
       runStep: async (argv) => {
         if (argv[1] === 'reconcile') {
           base.steps.push([...argv]);
-          return { json: { status: 'unresolved', unresolvedCode: 'CREATE_EFFECT_ABSENT' } };
+          return { json: { ...CHECK, status: 'unresolved', unresolvedCode: 'CREATE_OFFER_UNPUBLISHED', offerId: '1234' } };
         }
         return base.dependencies.runStep!(argv);
       },
@@ -252,10 +262,85 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     await run;
     const item = getPublishAllStatus().items[0]!;
     expect(item.status).toBe('skipped');
-    expect(item.reason).toContain('still open on the ledger');
+    expect(item.reason).toContain('unpublished offer');
     expect(item.reason).not.toContain('open the item');
     expect(base.saves).toEqual(['publish-all']);
-    expect(base.steps.filter((argv) => argv[1] === 'dispatch-create')).toHaveLength(1);
+    expect(base.steps.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create', 'reconcile']);
+  });
+
+  it.each([
+    ['existing listing', { ...CHECK, status: 'reconciled', resolution: 'resolved_existing',
+      effect: 'created_state_observed', listingId: '147000000280' }],
+    ['mismatched attempt', { ...MISSING, attemptId: 'wrong' }],
+    ['contradictory offer', { ...MISSING, offerId: '123' }],
+    ['unknown outcome', null],
+  ] as const)('does not retry on %s even if the ledger has since closed', async (_label, json) => {
+    arm();
+    armRecovery();
+    const base = harness(() => false, () => DENIED);
+    let open = true;
+    const { run } = startPublishAllRun('test', {
+      ...base.dependencies,
+      findUnresolvedCreate: () => open ? OPEN : null,
+      runStep: async (argv) => {
+        if (argv[1] !== 'reconcile') return base.dependencies.runStep!(argv);
+        base.steps.push([...argv]);
+        open = false;
+        return { json };
+      },
+    });
+    await run;
+    expect(getPublishAllStatus().items[0]!.status).toBe('skipped');
+    expect(base.saves).toEqual(['publish-all']);
+    expect(base.steps.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create', 'reconcile']);
+  });
+
+  it('requires a readable dispatch ledger before refreshing a used draft', async () => {
+    arm();
+    const base = harness(() => false, () => DENIED);
+    const { run } = startPublishAllRun('test', { ...base.dependencies, findUnresolvedCreate: undefined });
+    await run;
+    expect(getPublishAllStatus().items[0]!.reason).toContain('could not be verified');
+    expect(base.saves).toEqual(['publish-all']);
+    expect(base.steps.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create']);
+  });
+
+  it('does not accept an absent result during the propagation window', async () => {
+    arm();
+    armRecovery();
+    process.env.PUBLISH_RECONCILE_ARGV = JSON.stringify([
+      ...JSON.parse(process.env.PUBLISH_RECONCILE_ARGV!), '--accept-absent',
+    ]);
+    const base = harness(() => false, () => DENIED);
+    const { run } = startPublishAllRun('test', {
+      ...base.dependencies, findUnresolvedCreate: () => ({ ...OPEN, reservedAtUtc: new Date().toISOString() }),
+    });
+    await run;
+    expect(getPublishAllStatus().items[0]!.status).toBe('skipped');
+    expect(base.saves).toEqual(['publish-all']);
+    expect(base.steps.map((argv) => argv[1])).toEqual(['preflight-create', 'dispatch-create']);
+  });
+
+  it('refreshes an unavailable workspace once and requires a new preflight', async () => {
+    arm();
+    let refreshes = 0;
+    let dispatches = 0;
+    const base = harness(() => false, () => ++dispatches === 1
+      ? DENIED : { status: 'dispatched-and-reconciled', listingId: '147000000280' },
+    (actor, number) => {
+      if (actor === 'publish-all-intent-refresh' && number === 2) {
+        throw Object.assign(new Error(), { code: 'LISTING_DRAFT_UNAVAILABLE', detail: 'workspace_stale' });
+      }
+      return false;
+    });
+    const { run } = startPublishAllRun('test', {
+      ...base.dependencies, refreshSnapshot: async () => { refreshes += 1; return base.dependencies.getSnapshot!(); },
+    });
+    await run;
+    expect(refreshes).toBe(1);
+    expect(getPublishAllStatus().items[0]!.status).toBe('published');
+    expect(base.steps.map((argv) => argv[1])).toEqual([
+      'preflight-create', 'dispatch-create', 'preflight-create', 'dispatch-create']);
   });
 
   it('still skips, without looping, when the refreshed revision is replay-denied too', async () => {

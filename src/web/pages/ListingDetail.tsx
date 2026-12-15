@@ -234,6 +234,7 @@ const ListingDetail: React.FC = () => {
       const code = detail?.[1] ?? null;
       const fieldLabel = detail?.[2] ? (FIELD_LABELS[detail[2]] ?? detail[2]) : null;
       const missingField = code !== null && /REQUIRED_FIELD|PREREQUISITE|PREVALIDATION/.test(code);
+      const spentDraft = code === 'PUBLISH_DRAFT_SPENT';
       const staleBase = code !== null && /BASE_STALE/.test(code);
       // A PUBLISH_UNRESOLVED body now carries eBay's own (sanitized) words
       // in the error text itself; show them verbatim when present.
@@ -242,6 +243,11 @@ const ListingDetail: React.FC = () => {
         : null;
       const friendly = providerDetail
         ? `${providerDetail} The Item specifics panel below lists everything this category requires — fill the named field, save, and publish again.`
+        : spentDraft
+        ? 'An earlier attempt used this draft. Choose “Update draft & publish again” to keep your edits,'
+          + ' refresh Shopify values and check eBay again before publishing.'
+        : code === 'PUBLISH_PRIOR_BLOCKED'
+        ? raw.replace(/\s*\(PUBLISH_PRIOR_BLOCKED\)\s*$/, '')
         : staleBase
         ? 'Shopify’s values have changed since this draft was saved (price,'
           + ' description, or automatic defaults). Publishing always uses the'
@@ -262,7 +268,7 @@ const ListingDetail: React.FC = () => {
           : /BUSY/.test(raw)
             ? 'Another publish is still running — give it a moment.'
             : raw;
-      setPublishResult({ ok: false, message: friendly, canRebase: missingField || staleBase });
+      setPublishResult({ ok: false, message: friendly, canRebase: missingField || staleBase || spentDraft });
     } finally {
       setPublishing(false);
       setPublishConfirmOpen(false);
@@ -283,8 +289,9 @@ const ListingDetail: React.FC = () => {
   // revision is a snapshot: source-side fixes never enter it on their own.
   const rebaseDraft = async () => {
     if (!currentDraft) return null;
-    await saveDraft.mutateAsync(buildListingDraftRebaseInput(currentDraft));
-    return localDraft.refetch();
+    // Bind the retry to the server's validated save response. A separate
+    // read could pick up a later edit by another operator.
+    return saveDraft.mutateAsync(buildListingDraftRebaseInput(currentDraft));
   };
   const refreshDraftAction = async () => {
     if (rebasing) return;
@@ -292,9 +299,7 @@ const ListingDetail: React.FC = () => {
     setToast('Refreshing draft…');
     try {
       const refreshed = await rebaseDraft();
-      const revisionNumber = refreshed && isListingDraftResponse(refreshed.data, id)
-        ? refreshed.data.revision?.revisionNumber ?? null
-        : null;
+      const revisionNumber = refreshed?.revision?.revisionNumber ?? null;
       setToast(null);
       setPublishResult(null);
       setToast(revisionNumber !== null
@@ -318,16 +323,14 @@ const ListingDetail: React.FC = () => {
     try {
       const refreshed = await rebaseDraft();
       if (!refreshed) return;
-      setToast('Draft updated — publishing…');
-      const freshDigest = isListingDraftResponse(refreshed.data, id)
-        ? refreshed.data.revision?.revisionDigest
-        : undefined;
-      if (freshDigest) {
+      const freshDigest = refreshed.revision?.revisionDigest;
+      if (freshDigest && freshDigest !== draftRevision?.revisionDigest) {
+        setToast('Draft updated — publishing…');
         await runPublish(freshDigest);
       } else {
         setPublishResult({
           ok: false,
-          message: 'The draft was re-saved but its new revision could not be read back. Reload and publish again.',
+          message: 'Could not verify a new draft revision. Reload this listing before trying again.',
           canRebase: false,
         });
       }
@@ -339,6 +342,7 @@ const ListingDetail: React.FC = () => {
         canRebase: false,
       });
     } finally {
+      setToast(null);
       setRebasing(false);
     }
   };

@@ -5,11 +5,38 @@ import { useQuery } from '@tanstack/react-query';
  * shadow server answers with 404/423. Only what the live pages call remains.
  */
 
+const SESSION_HELP = 'Shopify could not verify your session. Reopen ProductPipeline from Shopify Admin, then try again.';
+
+async function refreshedToken(): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const bridge = (window as Window & { shopify?: { idToken?: () => Promise<string> } }).shopify;
+    if (typeof bridge?.idToken === 'function') {
+      const token = await Promise.race([
+        bridge.idToken(),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 5000); }),
+      ]);
+      if (typeof token === 'string' && /^[A-Za-z0-9_.-]+$/.test(token)) return token;
+    }
+  } catch {
+    // Keep App Bridge errors and session material out of UI messages.
+  } finally {
+    clearTimeout(timer);
+  }
+  throw new Error(SESSION_HELP);
+}
+
 class ApiClient {
   private baseUrl = '/api';
 
-  private async request<T>(endpoint: string, options: RequestInit): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${endpoint}`, options);
+  private async request<T>(endpoint: string, options: RequestInit, refreshed = false): Promise<T> {
+    const url = new URL(`${this.baseUrl}${endpoint}`, window.location.origin);
+    if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) {
+      throw new Error('Invalid API path');
+    }
+    // App Bridge handles normal fetches. Never forward the session or a
+    // publish body through a redirect, even to another path on this origin.
+    const response = await fetch(url.href, { ...options, mode: 'same-origin', redirect: 'error' });
     const text = await response.text();
     let payload: unknown = undefined;
 
@@ -25,6 +52,14 @@ class ApiClient {
       const body = typeof payload === 'object' && payload !== null
         ? payload as { error?: string; code?: string; field?: string }
         : null;
+      // Only this middleware rejection proves the handler never ran.
+      // Never replay a provider error or a request with an unknown outcome.
+      if (response.status === 401 && body?.code === 'API_AUTH_REQUIRED' && body.error === 'Unauthorized') {
+        if (refreshed || response.redirected) throw new Error(SESSION_HELP);
+        const headers = new Headers(options.headers);
+        headers.set('Authorization', `Bearer ${await refreshedToken()}`);
+        return this.request<T>(endpoint, { ...options, headers }, true);
+      }
       const base = body?.error
         ?? (typeof payload === 'string' ? payload : `Request failed with status ${response.status}`);
       // Machine-readable suffix so callers can map precise guidance:
