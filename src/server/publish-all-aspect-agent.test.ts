@@ -238,6 +238,26 @@ describe('publish-all progress reporting', () => {
 });
 
 describe('publish-all stuck-create sweep', () => {
+  it('keeps a retained offer out of scheduled failed-create cleanup even with a prior warning', async () => {
+    arm();
+    armRecovery();
+    const sku = 'PACK-U001';
+    const calls: string[] = [];
+    const { run } = startPublishAllRun('schedule', dependencies({
+      getSnapshot: async () => ({ rows: [{
+        id: CATALOG_ID, readyToList: false, shopify: { sku, title: 'Camera backpack' },
+        ebay: { restockOffer: { offerId: '223344', listingId: '147000000001' } },
+        audit: { attentionReasons: ['ebay_unpublished_artifact'] },
+      }] }),
+      agingUnresolvedCreateSkus: () => new Set([sku]),
+      findUnresolvedCreate: () => { calls.push('lookup'); return null; },
+      runStep: async argv => { calls.push(argv[1]); return { json: null }; },
+    }, [], []));
+    await run;
+    expect(calls).toEqual([]);
+    expect(getPublishAllStatus()).toMatchObject({ state: 'finished', totalReady: 0 });
+  });
+
   it.each(['shopify-user:123', 'schedule'])('separates sold-stock maintenance from the two ready lenses for %s', async (actor) => {
     arm();
     armRecovery();

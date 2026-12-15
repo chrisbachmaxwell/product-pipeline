@@ -15,6 +15,7 @@ import {
 } from '@shopify/polaris';
 import { useNavigate, useParams } from 'react-router-dom';
 import ListingDraftEditor from '../components/ListingDraftEditor';
+import RelistOffer from '../components/RelistOffer';
 import { apiClient, usePriceCheck } from '../hooks/useApi';
 import ListingDescriptionPreviewModal from '../components/ListingDescriptionPreviewModal';
 import {
@@ -29,6 +30,7 @@ import {
   useListingWorkspace,
 } from '../hooks/useListingWorkspace';
 import {
+  canClearEbayDraft,
   descriptionSummary,
   formatListingPrice,
   formatListingQuantity,
@@ -36,6 +38,7 @@ import {
   formatWorkspaceMoney,
   listingDisplaySku,
   listingDisplayTitle,
+  listingRelistRequest,
   listingSkuLabel,
   listingStatusLabel,
   listingStatusTone,
@@ -172,7 +175,7 @@ const ListingDetail: React.FC = () => {
   // editing and republishing. This button retries the same safe server-side
   // recovery so nobody needs an engineer at a terminal.
   const runRecovery = async () => {
-    if (!currentCatalog?.shopify || !id) return;
+    if (!currentCatalog?.shopify || !id || !canClearEbayDraft(currentCatalog)) return;
     setRecovering(true);
     setPublishResult(null);
     setToast('Clearing leftover eBay data…');
@@ -373,6 +376,10 @@ const ListingDetail: React.FC = () => {
   }
 
   const { catalog, mapping, ebayDetail, evidence } = currentWorkspace;
+  const relist = listingRelistRequest(catalog);
+  const canClear = canClearEbayDraft(catalog);
+  const offerStates = Array.isArray(catalog.ebay.artifactOfferStates)
+    ? catalog.ebay.artifactOfferStates.join(', ') : '';
   const actual = ebayDetail?.actual ?? null;
   const title = actual?.content.title ?? listingDisplayTitle(catalog);
   const sku = listingDisplaySku(catalog);
@@ -398,7 +405,7 @@ const ListingDetail: React.FC = () => {
     ['ISBN', actual.identifiers.isbn.join(', ') || null],
     ['ePID', actual.identifiers.epid],
   ].filter((entry): entry is [string, string] => Boolean(entry[1])) : [];
-  const managementLabel = mapping.managementModel === 'inventory_offer'
+  const managementLabel = relist ? 'Retained eBay offer' : mapping.managementModel === 'inventory_offer'
     ? 'Inventory item'
     : mapping.managementModel === 'legacy_trading'
       ? 'Legacy listing'
@@ -413,7 +420,9 @@ const ListingDetail: React.FC = () => {
   const draftCapabilities = validDraft?.capabilities ?? null;
   const editableStatus = catalog.lifecycleStatus === 'active'
     || catalog.lifecycleStatus === 'not_listed';
-  const draftReadOnlyReason = catalog.lifecycleStatus === 'unknown'
+  const draftReadOnlyReason = relist
+    ? 'Relisting uses the existing eBay offer. You can edit the listing once it is live.'
+    : catalog.lifecycleStatus === 'unknown'
     ? 'Current listing state is unavailable.'
     : catalog.lifecycleStatus === 'attention'
       ? 'Resolve listing issues before editing.'
@@ -470,8 +479,8 @@ const ListingDetail: React.FC = () => {
       }}
       titleMetadata={(
         <InlineStack gap="200" blockAlign="center">
-          <Badge tone={listingStatusTone(catalog.lifecycleStatus)}>
-            {listingStatusLabel(catalog.lifecycleStatus)}
+          <Badge tone={relist ? 'attention' : listingStatusTone(catalog.lifecycleStatus)}>
+            {relist ? 'Offer retained' : listingStatusLabel(catalog.lifecycleStatus)}
           </Badge>
         </InlineStack>
       )}
@@ -486,7 +495,7 @@ const ListingDetail: React.FC = () => {
       } : undefined}
       secondaryActions={[
         ...(canEdit ? [{ content: 'Edit local draft', onAction: () => { void openFreshEditor(); } }] : []),
-        ...(currentDraft?.revision ? [{
+        ...(currentDraft?.revision && editableStatus ? [{
           content: rebasing ? 'Refreshing draft…' : 'Refresh draft from Shopify',
           onAction: () => { void refreshDraftAction(); },
         }] : []),
@@ -505,19 +514,28 @@ const ListingDetail: React.FC = () => {
           </Text>
         </InlineStack>
 
-        {catalog.audit.attentionReasons.includes('ebay_unpublished_artifact') && catalog.shopify && (
+        {relist && (
+          <RelistOffer
+            key={JSON.stringify(relist)}
+            target={relist}
+            checkStatus={() => { void workspace.refetch(); }}
+          />
+        )}
+        {!relist && catalog.audit.attentionReasons.includes('ebay_unpublished_artifact') && catalog.shopify && (
           <Banner
             tone="warning"
-            title="Leftover eBay data is blocking this item"
-            action={{
+            title={canClear ? 'Leftover eBay data is blocking this item' : 'Check the existing eBay data'}
+            action={canClear ? {
               content: recovering ? 'Clearing…' : 'Clear leftover eBay data',
               loading: recovering,
               onAction: () => { void runRecovery(); },
-            }}
+            } : undefined}
           >
             <Text as="p">
-              eBay inventory data needs to be checked before this item can be edited or published.
-              Automatic cleanup is available for leftovers linked to a failed publish attempt.
+              {offerStates && `eBay reports ${offerStates}. `}
+              {canClear
+                ? 'Automatic cleanup is available for leftovers linked to a failed publish attempt.'
+                : 'Verify the original listing and stock on eBay before making changes. Automatic cleanup is unavailable.'}
             </Text>
           </Banner>
         )}
@@ -709,7 +727,7 @@ const ListingDetail: React.FC = () => {
               </InlineStack>
             </InlineStack>
             <InlineGrid columns={{ xs: 1, sm: 2, md: 3 }} gap="400">
-              <Fact label="Status"><Value>{actual?.lifecycle.status ?? '—'}</Value></Fact>
+              <Fact label="Status"><Value>{actual?.lifecycle.status || offerStates || '—'}</Value></Fact>
               <Fact label="Title">
                 <Value>{actual?.content.title ?? '—'}</Value>
                 {titleDiffers && <Difference>{catalog.shopify?.title}</Difference>}

@@ -222,6 +222,7 @@ type SnapshotRow = {
   readyToList?: boolean;
   readyToListGaps?: readonly string[];
   shopify: { sku: string; title: string; imageCount?: number } | null;
+  ebay?: { restockOffer?: unknown };
   audit?: { attentionReasons?: readonly string[] };
 };
 
@@ -818,6 +819,7 @@ export function startPublishAllRun(
       const possibleWedged = scheduled ? snapshot.rows.filter(
         (row): row is SnapshotRow & { shopify: { sku: string; title: string } } =>
           row.shopify !== null
+          && !row.ebay?.restockOffer
           && (row.audit?.attentionReasons?.includes('ebay_unpublished_artifact') === true
             || stuckSkus.has(row.shopify.sku))) : [];
       // The catalog's artifact reason is intentionally broad. Only a row with

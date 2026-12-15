@@ -1,0 +1,202 @@
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { describe, expect, it, vi } from 'vitest';
+import { writerQuarantineMiddleware } from '../../safety/writer-quarantine.js';
+import { createApiKeyAuth, type ApiPrincipal } from '../middleware/auth.js';
+import type { StepRunner } from '../order-import-trigger.js';
+import { releasePublishLock, tryAcquirePublishLock } from '../publish-all.js';
+import { listingDraftJsonErrorHandler, listingDraftJsonParser } from './listing-drafts.js';
+import { createListingPublishRouter } from './listing-publish.js';
+
+const route = '/api/listing-publish';
+const armed = [
+  'dist/price-inventory-admin/index.js', 'align-sweep',
+  '--migration-store', '/data/migration.sqlite', '--confirm-scope', 'sha256:' + 'a'.repeat(64),
+  '--field', 'quantity', '--confirm-sweep', '--belief-store', '/data/beliefs.sqlite',
+  '--end-at-zero', '--relist-on-restock', '--suspected-only',
+];
+const session: ApiPrincipal = {
+  kind: 'shopify_session', subject: '123', actorId: 'shopify-user:123',
+  shopifyStoreDomain: 'usedcameragear.myshopify.com',
+};
+const target = {
+  catalogId: 'shopify-variant:gid://shopify/ProductVariant/11111',
+  sku: 'PACK-U001', offerId: '2222', listingId: '147000000001',
+  status: 'UNPUBLISHED', listingStatus: 'ENDED', quantity: 1, price: '185.15',
+};
+const verified = {
+  command: 'restock-offer', status: 'verified', sku: target.sku,
+  offerId: target.offerId, listingId: '147000000002',
+};
+
+function harness(argv: readonly string[] | null = armed, principal: ApiPrincipal = session) {
+  const runStep = vi.fn<StepRunner>().mockResolvedValue({ json: verified });
+  const refreshCatalog = vi.fn(async () => undefined);
+  const app = express();
+  app.use('/api', createApiKeyAuth({
+    production: () => true, testMode: () => false,
+    sessionTokenVerifier: async token => token === 'session' ? principal : null,
+  }));
+  app.use('/api', writerQuarantineMiddleware);
+  app.post(route, listingDraftJsonParser);
+  app.use(listingDraftJsonErrorHandler);
+  app.use(createListingPublishRouter({ restockArgv: argv, runStep, refreshCatalog }));
+  async function request(body: unknown = target, path = route, method = 'POST', token = 'session', extra = {}) {
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method, body: JSON.stringify({ restockOffer: body, ...extra }),
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      });
+      return { status: response.status, body: await response.json() };
+    } finally {
+      server.close();
+    }
+  }
+  return { request, runStep, refreshCatalog };
+}
+
+describe('signed-in relisting of a single restocked eBay offer', () => {
+  it('mounts the strict parser after quarantine and before the relist router', () => {
+    const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+    const parser = source.indexOf("app.post('/api/listing-publish', listingDraftJsonParser);");
+    const quarantine = source.indexOf("app.use('/api', writerQuarantineMiddleware);");
+    expect(quarantine).toBeGreaterThan(-1);
+    expect(parser).toBeGreaterThan(quarantine);
+    expect(source.indexOf('app.use(listingPublishRoutes);')).toBeGreaterThan(parser);
+  });
+
+  it('requires a current session bound to the exact Shopify store and actor', async () => {
+    const expired = harness();
+    expect((await expired.request(target, route, 'POST', 'expired')).status).toBe(401);
+    expect(expired.runStep).not.toHaveBeenCalled();
+    for (const override of [
+      { kind: 'operator_api_key' as const }, { kind: 'test_mode' as const },
+      { shopifyStoreDomain: 'other.myshopify.com' }, { subject: null }, { actorId: 'shopify-user:456' },
+    ]) {
+      const h = harness(armed, { ...session, ...override });
+      expect(await h.request()).toMatchObject({ status: 403 });
+      expect(h.runStep).not.toHaveBeenCalled();
+    }
+  });
+
+  it('quarantines all variants of the write route', async () => {
+    const h = harness();
+    for (const path of [route + '/', route + '?confirm=1', route + '/all', '/api/Listing-Publish', '/api/listing-%70ublish', '/api/listing-relist']) {
+      expect((await h.request(target, path)).status).toBe(423);
+    }
+    expect((await h.request(target, route, 'PUT')).status).toBe(423);
+    expect(h.runStep).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing, malformed, contradictory or extra target fields before invoking the CLI', async () => {
+    const h = harness();
+    for (const change of [
+      { catalogId: '11111' }, { sku: '--confirm-sweep' }, { offerId: undefined }, { listingId: 'abc' },
+      { status: 'PUBLISHED', listingStatus: 'ENDED' }, { listingStatus: 'ACTIVE' },
+      { quantity: 0 }, { quantity: 1.5 }, { price: '0' }, { price: '1.333' },
+      { actorDigest: 'a'.repeat(64) }, { argv: ['--confirm-sweep'] },
+    ]) {
+      expect(await h.request({ ...target, ...change })).toMatchObject({ status: 400, body: { code: 'RELIST_INVALID' } });
+    }
+    expect(h.runStep).not.toHaveBeenCalled();
+    expect(h.refreshCatalog).not.toHaveBeenCalled();
+  });
+
+  it('never combines a relist with a new draft publish', async () => {
+    const h = harness();
+    expect((await h.request(target, route, 'POST', 'session', {
+      catalogId: target.catalogId, sku: target.sku, revisionDigest: 'sha256:' + 'c'.repeat(64),
+    })).status).toBe(400);
+    expect(h.runStep).not.toHaveBeenCalled();
+  });
+
+  it('requires the configured inventory restock ceremony with no preselected target', async () => {
+    for (const argv of [
+      null, ['dist/other/index.js', ...armed.slice(1)], [armed[0], 'dispatch', ...armed.slice(2)],
+      armed.map(arg => arg === 'quantity' ? 'price' : arg),
+      ...['--relist-on-restock', '--confirm-sweep', '--belief-store'].map(flag => armed.filter(arg => arg !== flag)),
+      [...armed, '--'], [...armed, '--restock-target={}'],
+    ]) {
+      const h = harness(argv);
+      expect(await h.request()).toMatchObject({ status: 409, body: { code: 'RELIST_DISABLED' } });
+      expect(h.runStep).not.toHaveBeenCalled();
+    }
+  });
+
+  it('respects the shared publish lock without releasing another operation’s lock', async () => {
+    const h = harness();
+    expect(tryAcquirePublishLock()).toBe(true);
+    try {
+      expect(await h.request()).toMatchObject({ status: 409, body: { code: 'PUBLISH_BUSY' } });
+      expect(h.runStep).not.toHaveBeenCalled();
+      expect(tryAcquirePublishLock()).toBe(false);
+    } finally {
+      releasePublishLock();
+    }
+  });
+
+  it.each([target, { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' }])(
+    'binds one $status offer and the authenticated actor to a single invocation', async body => {
+      const h = harness();
+      const listingId = body.status === 'PUBLISHED' ? body.listingId : verified.listingId;
+      h.runStep.mockResolvedValue({ json: { ...verified, listingId } });
+      expect(await h.request(body)).toEqual({ status: 200, body: { status: 'verified', listingId } });
+      const actorDigest = createHash('sha256').update(session.actorId).digest('hex');
+      expect(h.runStep).toHaveBeenCalledTimes(1);
+      expect(h.runStep).toHaveBeenCalledWith([...armed, '--restock-target', JSON.stringify({ ...body, actorDigest })]);
+      expect(h.refreshCatalog).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('requires the original listing ID after a quantity-only restock', async () => {
+    const h = harness();
+    const published = { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' };
+    expect(await h.request(published)).toEqual({ status: 202, body: { status: 'pending', listingId: null } });
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps missing, stale, malformed and unknown replies pending and never replays them', async () => {
+    for (const json of [
+      null, { status: 'pending' }, { status: 'denied', code: 'PRIVATE_ERROR' },
+      { ...verified, command: 'align-sweep' }, { ...verified, sku: 'OLD-U001' },
+      { ...verified, offerId: '3333' }, { ...verified, listingId: 'unknown' },
+    ]) {
+      const h = harness();
+      h.runStep.mockResolvedValue({ json });
+      expect(await h.request()).toEqual({ status: 202, body: { status: 'pending', listingId: null } });
+      expect(h.runStep).toHaveBeenCalledTimes(1);
+      expect(h.refreshCatalog).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('does not retry a timeout and releases the lock even when the refresh fails', async () => {
+    const h = harness();
+    h.runStep.mockRejectedValue(new Error('private timeout detail'));
+    h.refreshCatalog.mockRejectedValue(new Error('refresh failed'));
+    expect(await h.request()).toEqual({ status: 202, body: { status: 'pending', listingId: null } });
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+    expect(h.refreshCatalog).toHaveBeenCalledTimes(1);
+    expect(tryAcquirePublishLock()).toBe(true);
+    releasePublishLock();
+  });
+
+  it('returns only safe refusal messages for known pre-dispatch failures', async () => {
+    for (const code of [
+      'RESTOCK_TARGET_CHANGED', 'RESTOCK_OFFER_UNVERIFIED', 'REALIGN_OWNERSHIP_NOT_ESTABLISHED',
+      'REALIGN_INTENT_IN_FLIGHT', 'RESTOCK_HELD',
+    ]) {
+      const h = harness();
+      h.runStep.mockResolvedValue({ json: { status: 'denied', code, message: 'private detail' } });
+      const result = await h.request();
+      expect(result).toEqual({ status: 409, body: { code, error: expect.any(String) } });
+      expect(JSON.stringify(result.body)).not.toContain('private detail');
+      expect(h.runStep).toHaveBeenCalledTimes(1);
+    }
+  });
+});

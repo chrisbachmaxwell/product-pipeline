@@ -6,6 +6,7 @@ import type {
   AuthoritativeListingsResponse,
 } from './hooks/useAuthoritativeListings';
 import {
+  canClearEbayDraft,
   formatElapsed,
   publishProgressTitle,
   formatListingPrice,
@@ -17,6 +18,7 @@ import {
   LISTING_FILTERS,
   listingActionLabel,
   listingAttentionText,
+  listingRelistRequest,
   listingFilterOptions,
   listingSkuLabel,
   listingStatusLabel,
@@ -237,6 +239,60 @@ describe('stocked listings operator UI', () => {
         attentionReasons: ['ebay_unpublished_artifact'],
       },
     }))).toBe('Leftover eBay draft data to clean up');
+  });
+
+  it('binds the relist action to an exact restocked offer and never treats it as cleanup', () => {
+    const target = {
+      listingId: '147502608418', offerId: '1234', status: 'UNPUBLISHED', listingStatus: 'ENDED',
+    } as const;
+    const restocked = listing({
+      lifecycleStatus: 'attention', readyToList: false,
+      shopify: { ...listing().shopify!, productTags: [] },
+      audit: { ...listing().audit, unresolvedCount: 1, attentionReasons: ['ebay_unpublished_artifact'] },
+      ebay: {
+        ...listing().ebay, state: 'attention', listingId: null, url: null, activeMatchCount: 0,
+        inventoryItemCount: 1, offerCount: 1, unpublishedArtifactCount: 2,
+        artifactOfferStates: ['UNPUBLISHED / ENDED'], restockOffer: target,
+      },
+    });
+    expect(listingRelistRequest(restocked)).toEqual({
+      catalogId: restocked.id, sku: 'CAN3570-U119', ...target, price: '39.95', quantity: 1,
+    });
+    expect(listingAttentionText(restocked)).toBe('Previous eBay listing ended');
+    expect(canClearEbayDraft(restocked)).toBe(false);
+    const { ebay, shopify, audit } = restocked;
+    const published = {
+      ...restocked, ebay: {
+        ...ebay, listingId: target.listingId, offerId: target.offerId, activeMatchCount: 1,
+        artifactOfferStates: ['PUBLISHED / OUT_OF_STOCK'],
+        restockOffer: { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' } as const,
+      },
+    };
+    expect(listingRelistRequest(published)).toMatchObject({ status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' });
+    expect(canClearEbayDraft(published)).toBe(false);
+
+    for (const blocked of [
+      { ...restocked, heldFromEbay: true },
+      { ...restocked, shopify: { ...shopify!, productTags: ['no-ebay'] } },
+      { ...restocked, shopify: { ...shopify!, available: 0 } },
+      { ...restocked, audit: { ...audit, verified: false } },
+      { ...restocked, ebay: { ...ebay, restockOffer: undefined } },
+      { ...restocked, ebay: { ...ebay, offerCount: 2 } },
+      { ...published, ebay: { ...published.ebay, offerId: '9999' } },
+      { ...published, ebay: { ...published.ebay, listingId: '9999' } },
+    ]) {
+      expect(listingRelistRequest(blocked)).toBeNull();
+      expect(canClearEbayDraft(blocked)).toBe(false);
+    }
+
+    const draft = { ...restocked, ebay: {
+      ...ebay, offerId: '1234', artifactOfferStates: ['UNPUBLISHED'], restockOffer: undefined,
+    } };
+    expect(listingRelistRequest(draft)).toBeNull();
+    expect(canClearEbayDraft(draft)).toBe(true);
+    expect(canClearEbayDraft({ ...draft, ebay: {
+      ...draft.ebay, offerId: null, offerCount: 0, artifactOfferStates: [], unpublishedArtifactCount: 1,
+    } })).toBe(true);
   });
 
   it('accepts a sold-out active row beside leftover eBay data, never a stocked one (L133)', () => {

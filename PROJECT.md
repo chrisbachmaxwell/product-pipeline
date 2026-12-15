@@ -346,6 +346,12 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-15: Relist a retained eBay offer after a cancellation
+
+A signed-in operator can confirm **Relist on eBay** on a restocked item even when eBay ended the listing and the inventory sweep has no record of ending it. The existing Publish endpoint accepts a distinct single-offer approval. The armed inventory CLI recaptures both catalogs, checks ownership, stock, price, SKU, offer and listing history, and verifies the active offer and quantities after dispatch. Published out-of-stock offers need a quantity update only. Unpublished historical offers need a verified quantity update followed by publication of that same offer. A prior unresolved attempt blocks another write across users and restarts. Scheduled cleanup skips retained restock candidates. No order or refund processing changed.
+
+The network-free tests cover both paths, delayed eBay reads, stale approvals, ambiguous records, a paused writer and uncertain outcomes. See [the operator procedure](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns). An actual cancellation and relist still needs provider verification.
+
 ### 2026-12-15 — Separate publish progress from earlier attempts
 
 An archived, zero-stock item appeared as “Publishing 1 of 0” because scheduled cleanup and the ready queue shared a progress field. **Publish all ready** now processes ready items only. Scheduled runs retain the existing catalog-wide checks for unresolved attempts and leftover offers, with their own progress label. The two-check verification and fresh preflight for an approved ready item are unchanged.

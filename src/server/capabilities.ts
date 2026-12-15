@@ -122,6 +122,16 @@ registerCapability({
 });
 
 registerCapability({
+  id: 'listing-relist',
+  name: 'Relist a restocked eBay offer',
+  description: 'Review and confirm one previous eBay offer after stock returns to Shopify.',
+  category: 'ebay',
+  examplePrompts: ['relist a canceled sale'],
+  apiEndpoints: ['POST /api/listing-publish'],
+  addedAt: '2026-12-15',
+});
+
+registerCapability({
   id: 'listings-republish',
   name: 'Republish Stale Listings',
   description: 'Automatically republish stale eBay listings to boost visibility.',

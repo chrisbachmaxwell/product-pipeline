@@ -32,6 +32,7 @@ import {
   listingDisplaySku,
   listingDisplayTitle,
   listingFilterOptions,
+  listingRelistRequest,
   formatListingQuantity,
   listingSkuLabel,
   listingStatusLabel,
@@ -332,7 +333,8 @@ const Listings: React.FC = () => {
                         const sku = listingDisplaySku(row);
                         const imageUrl = verifiedListingImageUrl(row.shopify?.primaryImageUrl ?? null);
                         const attention = listingAttentionText(row);
-                        const action = listingActionLabel(row.lifecycleStatus, row.readyToList);
+                        const relist = listingRelistRequest(row);
+                        const action = relist ? 'Relist' : listingActionLabel(row.lifecycleStatus, row.readyToList);
                         return (
                           <IndexTable.Row
                             id={row.id}
@@ -359,8 +361,8 @@ const Listings: React.FC = () => {
                             </IndexTable.Cell>
                             <IndexTable.Cell>
                               <BlockStack gap="100" inlineAlign="start">
-                                <Badge tone={listingStatusTone(row.lifecycleStatus, row.readyToList)}>
-                                  {listingStatusLabel(row.lifecycleStatus, row.readyToList)}
+                                <Badge tone={relist ? 'attention' : listingStatusTone(row.lifecycleStatus, row.readyToList)}>
+                                  {relist ? 'Offer retained' : listingStatusLabel(row.lifecycleStatus, row.readyToList)}
                                 </Badge>
                                 {row.readyToListGaps?.includes('condition') && (
                                   <Badge tone="warning">Add condition tag in Shopify</Badge>
@@ -368,7 +370,7 @@ const Listings: React.FC = () => {
                                 {row.heldFromEbay && (
                                   <Badge>Held: no-ebay tag</Badge>
                                 )}
-                                {attention && <Text as="span" variant="bodySm" tone="critical">{attention}</Text>}
+                                {attention && <Text as="span" variant="bodySm" tone={relist ? 'subdued' : 'critical'}>{attention}</Text>}
                               </BlockStack>
                             </IndexTable.Cell>
                             <IndexTable.Cell>{formatListingQuantity(row.shopify?.available ?? null)}</IndexTable.Cell>
@@ -394,7 +396,8 @@ const Listings: React.FC = () => {
                         const sku = listingDisplaySku(row);
                         const imageUrl = verifiedListingImageUrl(row.shopify?.primaryImageUrl ?? null);
                         const attention = listingAttentionText(row);
-                        const action = listingActionLabel(row.lifecycleStatus, row.readyToList);
+                        const relist = listingRelistRequest(row);
+                        const action = relist ? 'Relist' : listingActionLabel(row.lifecycleStatus, row.readyToList);
                         return (
                           <Card key={row.id}>
                             <BlockStack gap="300">
@@ -412,8 +415,8 @@ const Listings: React.FC = () => {
                                 </BlockStack>
                               </InlineStack>
                               <InlineStack align="space-between" blockAlign="center">
-                                <Badge tone={listingStatusTone(row.lifecycleStatus, row.readyToList)}>
-                                  {listingStatusLabel(row.lifecycleStatus, row.readyToList)}
+                                <Badge tone={relist ? 'attention' : listingStatusTone(row.lifecycleStatus, row.readyToList)}>
+                                  {relist ? 'Offer retained' : listingStatusLabel(row.lifecycleStatus, row.readyToList)}
                                 </Badge>
                                 <Text as="span" fontWeight="semibold">
                                   {formatListingPrice(row.shopify?.price ?? null)}
@@ -425,7 +428,7 @@ const Listings: React.FC = () => {
                               {row.heldFromEbay && (
                                 <Badge>Held: no-ebay tag</Badge>
                               )}
-                              {attention && <Text as="p" variant="bodySm" tone="critical">{attention}</Text>}
+                              {attention && <Text as="p" variant="bodySm" tone={relist ? 'subdued' : 'critical'}>{attention}</Text>}
                               <InlineStack align="space-between" blockAlign="center">
                                 <Text as="span" variant="bodySm" tone="subdued">
                                   {formatListingQuantity(row.shopify?.available ?? null)} available
