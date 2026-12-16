@@ -196,6 +196,30 @@ describe('live listing catalog truth reducer', () => {
     const prior = offer({ offerId: '2101', status: 'UNPUBLISHED', listingStatus: 'ENDED' });
     const restocked = { items: [item()], offers: [prior] };
 
+    it('matches a Seller Hub relist by exact SKU even when eBay assigns a new item number', () => {
+      const original = snapshot(restocked).rows[0]!;
+      const relisted = active('222');
+      const restored = offer({ ...prior, listingId: '222', status: 'PUBLISHED', listingStatus: 'ACTIVE' });
+      for (const input of [
+        { active: [relisted], items: [item()], offers: [restored] },
+        { active: [relisted] },
+      ]) {
+        const next = snapshot(input);
+        expect(next.rows).toHaveLength(1);
+        expect(next.rows[0]).toMatchObject({
+          id: original.id, lifecycleStatus: 'active', readyToList: false,
+          ebay: { listingId: '222', sku: original.shopify!.sku, activeMatchCount: 1 },
+        });
+        expect(next.rows[0]?.ebay.restockOffer).toBeUndefined();
+      }
+      // A second active listing or a conflicting old inventory offer prevents automatic linking.
+      for (const activeRows of [[relisted], [relisted, active('333')]]) {
+        const conflict = snapshot({ ...restocked, active: activeRows }).rows[0]!;
+        expect(conflict).toMatchObject({ id: original.id, lifecycleStatus: 'attention', readyToList: false });
+        expect(conflict.ebay.restockOffer).toBeUndefined();
+      }
+    });
+
     it.each([
       ['UNPUBLISHED', 'ENDED', false],
       ['UNPUBLISHED', 'OUT_OF_STOCK', false],

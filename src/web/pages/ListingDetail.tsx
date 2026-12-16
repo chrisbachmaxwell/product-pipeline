@@ -518,7 +518,10 @@ const ListingDetail: React.FC = () => {
           <RelistOffer
             key={JSON.stringify(relist)}
             target={relist}
-            checkStatus={() => { void workspace.refetch(); }}
+            checkStatus={async () => {
+              const refreshed = await workspace.refetch();
+              return refreshed.isSuccess && isListingWorkspaceResponse(refreshed.data, id);
+            }}
           />
         )}
         {!relist && catalog.audit.attentionReasons.includes('ebay_unpublished_artifact') && catalog.shopify && (

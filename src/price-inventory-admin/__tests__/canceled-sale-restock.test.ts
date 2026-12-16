@@ -29,6 +29,8 @@ async function setup(opts: {
   inventoryPaused?: boolean;
   hold?: boolean;
   delayed?: boolean;
+  partialSummary?: boolean;
+  providerPrice?: string;
   stale?: boolean;
   uncertain?: 'quantity' | 'after-quantity' | 'publish' | 'active';
 } = {}) {
@@ -70,7 +72,8 @@ async function setup(opts: {
     getAccessToken: async () => 'fixture',
     fetchImpl: async (url, init) => {
       const pathname = new URL(String(url)).pathname;
-      if (init?.method === 'GET' && pathname.endsWith('/offer')) {
+      const isDetail = pathname.endsWith('/offer/' + offerId);
+      if (init?.method === 'GET' && (pathname.endsWith('/offer') || isDetail)) {
         if (live && opts.uncertain === 'active') throw new Error('timeout');
         if (live && waitingForActive) {
           waitingForActive = false;
@@ -80,15 +83,18 @@ async function setup(opts: {
           waitingForQuantity = false;
           throw new Error('quantity delayed');
         }
-        return Response.json({ total: 1, offers: [{
+        const sparse = opts.partialSummary && !isDetail;
+        const offer = {
           sku, offerId, format: 'FIXED_PRICE', marketplaceId: 'EBAY_US',
           status: live ? 'PUBLISHED' : approved.status, availableQuantity: available,
-          pricingSummary: { price: { value: price, currency: 'USD' } },
-          listing: {
+          pricingSummary: sparse ? undefined : { price: { value: opts.providerPrice ?? price, currency: 'USD' } },
+          listing: sparse && !live && !opts.published && !String(url).includes('marketplace_id=EBAY_US')
+            ? undefined : {
             listingId: live ? newId : listingId, soldQuantity: 1,
             listingStatus: live ? 'ACTIVE' : approved.listingStatus,
           },
-        }] });
+        };
+        return Response.json(isDetail ? offer : { total: 1, size: 1, limit: 100, offers: [offer] });
       }
       if (init?.method === 'GET' && pathname.endsWith('/inventory_item/' + sku)) {
         return Response.json({ sku, availability: { shipToLocationAvailability: {
@@ -180,8 +186,22 @@ describe('relisting a restocked eBay sale', () => {
       '/sell/inventory/v1/bulk_update_price_quantity',
       ...published ? [] : ['/sell/inventory/v1/offer/' + target.offerId + '/publish'],
     ]);
-    expect(await world.run()).toMatchObject({ code: 'RESTOCK_OFFER_UNVERIFIED' });
+    expect(await world.run()).toMatchObject({ code: 'RESTOCK_OFFER_STATUS' });
     expect(world.writes).toHaveLength(published ? 1 : 2);
+  });
+
+  it('restores a retained sale when the SKU summary omits terms and the price has trailing zeros', async () => {
+    const world = await setup({ partialSummary: true, providerPrice: '185.1500' });
+    expect(await world.run()).toMatchObject({ status: 'verified', listingId: world.newId });
+    expect(world.writes).toHaveLength(2);
+  });
+
+  it('reports a verified price difference in cents without changing the offer or publishing', async () => {
+    const world = await setup({ partialSummary: true, providerPrice: '199.95' });
+    expect(await world.run()).toMatchObject({
+      status: 'denied', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 19995,
+    });
+    expect(world.writes).toEqual([]);
   });
 
   it('rechecks lagging eBay reads without repeating either write', async () => {

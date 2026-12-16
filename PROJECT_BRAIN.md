@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-15 retained offer readback
+
+The first operator attempt after #293 reached the eBay verification step and stopped before a write. The screenshot establishes UNPUBLISHED / ENDED and a successful catalog match. It does not identify which field failed. The revised checks supplement incomplete offer results, retain exact SKU and listing evidence requirements, and report a specific refusal. On a manual eBay relist, check for a single matching active listing with no conflicting retained offer before attempting any further publication.
+
 ### 2026-12-15 restocked eBay offers
 
 A canceled eBay sale in Shopify had one unit available but ProductPipeline offered only failed-publish cleanup. The catalog can now identify an exact historical offer. An operator can approve that offer in Listings through the existing signed-in publish route. The armed inventory CLI checks a fresh catalog and eBay offer, then verifies quantity and listing state. The automatic sweep still requires its own matching end record. See [restock procedure](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns) and the network-free `canceled-sale-restock.test.ts`. The original offer’s current eBay state and first live relist remain unverified.

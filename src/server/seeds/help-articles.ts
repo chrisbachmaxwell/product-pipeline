@@ -30,6 +30,8 @@ const articles: HelpArticle[] = [
 
 ProductPipeline restores stock on a published offer or republishes the verified previous offer. Wait for the active listing confirmation. If the result is uncertain, check eBay Seller Hub for the SKU before taking further action.
 
+If ProductPipeline confirms it sent no relist, correct the reported issue and use Check listing status to review again. If you relist directly through Seller Hub, first confirm there is no active listing. Keep the exact Shopify SKU as the custom label. Check Listings after the catalog refresh and avoid publishing a second time. A different item number can match the same SKU. Conflicting offers need review.
+
 If the action is missing, check for a no-ebay tag, duplicate SKUs or conflicting listings. A new listing is appropriate only when eBay has no existing listing or offer for the item. Clear leftover eBay data is for failed new publishes. It cannot restore a previous sale.`,
   },
   // ─────────────────────────────────────────────

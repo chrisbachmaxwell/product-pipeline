@@ -68,6 +68,7 @@ import {
   createPriceInventoryDispatchAdapter,
   createProductionDispatchTokenProvider,
   AlignDispatchError,
+  RestockReadError,
   type PriceInventoryDispatchAdapter,
 } from './dispatch-adapter.js';
 import {
@@ -147,7 +148,7 @@ const ESTABLISHABLE_RESPONSIBILITIES = Object.freeze(['price', 'inventory'] as c
 type EstablishableResponsibility = (typeof ESTABLISHABLE_RESPONSIBILITIES)[number];
 
 class PriceInventoryAdminError extends Error {
-  constructor(readonly code: string) {
+  constructor(readonly code: string, readonly ebayPriceCents?: number) {
     super('Price/inventory alignment operation denied');
     this.name = 'PriceInventoryAdminError';
   }
@@ -823,8 +824,14 @@ export function buildPriceInventoryAdminProgram(
           sku, offerId: exact.offerId, listingId: exact.listingId,
           status: exact.status, listingStatus: exact.listingStatus, price,
         });
-      } catch {
-        return deny('RESTOCK_OFFER_UNVERIFIED');
+      } catch (error) {
+        // Only this initial read is known to precede every provider write.
+        // Failures on later reads must stay unresolved, never safe to replay.
+        if (error instanceof RestockReadError) {
+          throw new PriceInventoryAdminError(error.reason, error.ebayPriceCents);
+        }
+        return deny(error instanceof AlignDispatchError && error.code === 'ALIGN_DISPATCH_AUTHORITY_UNAVAILABLE'
+          ? 'RESTOCK_EBAY_AUTH' : 'RESTOCK_READ_FAILED');
       }
     }
     const manifestDigest = sha256Digest({
@@ -1646,6 +1653,8 @@ export function buildPriceInventoryAdminProgram(
       } catch (error) {
         io.stderr(JSON.stringify({
           command: 'align-sweep', status: 'denied', code: safeErrorCode(error),
+          ...(error instanceof PriceInventoryAdminError && error.code === 'RESTOCK_PRICE_CHANGED'
+            ? { ebayPriceCents: error.ebayPriceCents } : {}),
         }));
         io.setExitCode(1);
       }
