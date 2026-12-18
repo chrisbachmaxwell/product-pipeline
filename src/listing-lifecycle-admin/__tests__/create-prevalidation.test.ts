@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { LISTING_DRAFT_SCOPE } from '../../listing-control-config.js';
 import { sha256Digest } from '../../listing-control-store/index.js';
 import {
+  buildListingCreatePayloads,
   ListingLifecycleManifestError,
   MAX_INVENTORY_PRODUCT_DESCRIPTION_LENGTH,
   MAX_OFFER_LISTING_DESCRIPTION_LENGTH,
@@ -18,7 +19,7 @@ import {
 
 function validManifest(): ListingCreateManifest {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     scope: LISTING_DRAFT_SCOPE,
     action: 'create_ebay_listing',
     descriptionPlacement: 'inventory_product_and_offer_listing_split',
@@ -55,6 +56,7 @@ function validManifest(): ListingCreateManifest {
       price: { amount: '149.95', currency: 'USD' },
       quantity: 2,
       listingDuration: 'GTC',
+      bestOfferEnabled: true,
     },
   } as ListingCreateManifest;
 }
@@ -152,6 +154,17 @@ describe('create pre-publish validation matrix', () => {
       'CREATE_PREVALIDATION_ASPECTS',
       'item_specifics',
     );
+  });
+
+  it('refuses old approvals or missing/disabled Best Offer before any create', () => {
+    for (const manifest of [
+      { ...validManifest(), schemaVersion: 2 as const },
+      withProposed({ bestOfferEnabled: undefined }),
+      withProposed({ bestOfferEnabled: false as true }),
+    ]) {
+      expectDenied(manifest, 'CREATE_PAYLOAD_INVALID');
+      expect(() => buildListingCreatePayloads(manifest)).toThrow(ListingLifecycleManifestError);
+    }
   });
 
   it('requires the fixed GTC listing duration', () => {

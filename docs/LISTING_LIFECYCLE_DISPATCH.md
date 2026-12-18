@@ -96,17 +96,29 @@ workspace row.
    item specifics, fixed `GTC` duration, and the
    Shopify-sourced initial price/quantity. For new eBay listings, the manifest
    sets fulfillment policy `297085894011` through $100 USD and `300881104011`
-   above $100 USD, using the same price it sends to eBay. Any Shopify or eBay drift
+   above $100 USD, using the same price it sends to eBay.
+
+   Schema v3 includes `bestOfferEnabled: true` in the approved values. The
+   Inventory API offer sends `listingPolicies.bestOfferTerms.bestOfferEnabled`
+   with no automatic acceptance or decline prices. This enables **Allow offers**
+   on eligible new fixed-price listings. Existing offers keep their terms.
+   Check **Best offer** in the live listing detail or Seller Hub after publication.
+   A published listing alone does not verify the setting. Do not republish
+   to change the terms of an existing listing.
+
+   Both v2 fulfillment policy formats remain available for duplicate prevention
+   and reconciliation only. Run preflight again for an unused v2 approval.
+   Any Shopify or eBay drift
    since the draft was saved denies as `CREATE_BASE_STALE` (reopen and
    re-save the draft). It prints the manifest summary and the
    **manifest digest**. `--description-template ucg-branded-v2` is the only
-   supported template and is opt-in. Manifest schema v2 separately binds the
+   supported template and is opt-in. The manifest separately binds the
    exact approved base description (required and at most 4,000 characters) for
    `InventoryItem.product.description` and the complete buyer-facing description
    for `Offer.listingDescription`. The template changes only the latter; it is
    never truncated or copied into the smaller Inventory field. The offer
    description is required, nonempty, and bounded at 500,000 characters. The
-   same v2 manifest also binds the approved `product.aspects` object and
+   same manifest also binds the approved `product.aspects` object and
    `listingDuration: GTC`. These fields follow eBay's documented publish
    prerequisites: https://developer.ebay.com/api-docs/sell/static/inventory/publishing-offers.html
    `conditionDescription` is optional. If supplied, it must describe only the

@@ -485,7 +485,9 @@ describe('listing-lifecycle operator CLI — create', () => {
     expect(preview).toMatchObject({
       command: 'preflight-create',
       status: 'preview',
+      manifestSchemaVersion: 3,
       proposed: expect.objectContaining({
+        bestOfferEnabled: true,
         conditionId: '3000',
         conditionEnum: 'USED_EXCELLENT',
         categoryId: '3323',
@@ -548,6 +550,7 @@ describe('listing-lifecycle operator CLI — create', () => {
       availableQuantity: 2,
       categoryId: '3323',
       listingPolicies: {
+        bestOfferTerms: { bestOfferEnabled: true },
         fulfillmentPolicyId: '300881104011', paymentPolicyId: '222', returnPolicyId: '333',
       },
       pricingSummary: { price: { value: '149.95', currency: 'USD' } },
@@ -630,6 +633,9 @@ describe('listing-lifecycle operator CLI — create', () => {
     expect(itemDescription).toBe('Clean plain text description');
     expect(offerDescription).toContain('<!-- template:ucg-branded-v2 -->');
     expect(offerDescription).not.toBe(itemDescription);
+    expect(world.offerPayloads[0]?.listingPolicies).toMatchObject({
+      bestOfferTerms: { bestOfferEnabled: true },
+    });
   });
 
   it.each([
@@ -644,39 +650,53 @@ describe('listing-lifecycle operator CLI — create', () => {
       '--manifest-digest', preview.manifestDigest as string, '--migration-store', world.migrationDatabasePath,
     ]);
     expect(world.offerPayloads).toMatchObject([{
-      listingPolicies: { fulfillmentPolicyId }, pricingSummary: { price: { value: price } },
+      listingPolicies: { fulfillmentPolicyId, bestOfferTerms: { bestOfferEnabled: true } },
+      pricingSummary: { price: { value: price } },
     }]);
   });
 
-  it('reconciles a job approved with the legacy fulfillment policy against its original digest', async () => {
-    const world = await createWorld();
+  it.each([
+    ['the original draft policy', '111', '111', false],
+    ['price-based fulfillment', '111', '300881104011', false],
+    ['price-based fulfillment without a draft policy', null, '300881104011', false],
+    ['the branded template and price-based policy', null, '300881104011', true],
+  ] as const)('blocks replay and reconciles pre-Best-Offer jobs using %s', async (_, savedPolicy, fulfillmentPolicyId, branded) => {
+    const world = await createWorld({ fulfillmentPolicyId: savedPolicy });
     await world.run(establishArguments(world));
+    const base = deriveListingCreateManifest(world.revision);
+    const current = branded ? applyListingCreateDescriptionTemplate({
+      derived: base, revision: world.revision, templateVersion: 'ucg-branded-v2',
+    }) : base;
+    const { bestOfferEnabled, ...prior } = current.manifest.proposed;
+    expect(bestOfferEnabled).toBe(true);
+    const oldDigest = sha256Digest({
+      ...current.manifest, schemaVersion: 2, proposed: { ...prior, fulfillmentPolicyId },
+    });
+    const identifiers = targetArguments(world.revision.revisionDigest);
+    const target = branded ? [...identifiers, '--description-template', 'ucg-branded-v2'] : identifiers;
+    const ledger = ['--migration-store', world.migrationDatabasePath];
+    await world.run(['dispatch-create', ...target, '--manifest-digest', oldDigest, ...ledger]);
+    expect(lastJson(world.stderr)).toMatchObject({ code: 'CREATE_MANIFEST_DIGEST_MISMATCH' });
+    expect(world.adapterCalls).toHaveLength(0);
+
+    // Seed the ledger with the historical approval digest. Stop at the first
+    // simulated PUT, before creating any offer with the new terms.
     const legacy = vi.spyOn(createManifest, 'deriveListingCreateManifest')
-      .mockImplementation(createManifest.deriveLegacyListingCreateManifest);
+      .mockReturnValue({ ...current, manifestDigest: oldDigest });
     let dispatched: Record<string, unknown>;
     try {
-      await world.run(['preflight-create', ...targetArguments(world.revision.revisionDigest)]);
-      const preview = lastJson(world.stdout);
-      expect(preview).toMatchObject({ proposed: { fulfillmentPolicyId: '111' } });
-      world.failPublish();
-      await world.run(['dispatch-create', ...targetArguments(world.revision.revisionDigest),
-        '--manifest-digest', preview.manifestDigest as string, '--migration-store', world.migrationDatabasePath,
-      ]);
+      world.loseItemPutResponse();
+      await world.run(['dispatch-create', ...identifiers, '--manifest-digest', oldDigest, ...ledger]);
       dispatched = lastJson(world.stdout);
       expect(dispatched.status).toBe('dispatched-unresolved');
     } finally {
       legacy.mockRestore();
     }
-    world.setWorkspace(notListedWorkspace());
-    await world.run(['preflight-create', ...targetArguments(world.revision.revisionDigest)]);
-    await world.run(['dispatch-create', ...targetArguments(world.revision.revisionDigest),
-      '--manifest-digest', lastJson(world.stdout).manifestDigest as string,
-      '--migration-store', world.migrationDatabasePath,
-    ]);
+    await world.run(['dispatch-create', ...target, '--manifest-digest', current.manifestDigest, ...ledger]);
     expect(lastJson(world.stderr)).toMatchObject({ code: 'CREATE_INTENT_ALREADY_RECORDED' });
-    world.setWorkspace(listedWorkspace());
-    await world.run(['reconcile', '--action', 'create',
-      ...targetArguments(world.revision.revisionDigest), '--migration-store', world.migrationDatabasePath,
+    expect(world.adapterCalls).toEqual(['putInventoryItem']);
+    world.setWorkspace(listedWorkspace(current.manifest.proposed.description));
+    await world.run(['reconcile', '--action', 'create', ...target, ...ledger,
       '--job-id', dispatched.jobId as string, '--attempt-id', dispatched.attemptId as string,
     ]);
     expect(lastJson(world.stdout)).toMatchObject({ status: 'reconciled', externalWritesPerformed: 0 });
@@ -841,13 +861,14 @@ describe('listing-lifecycle operator CLI — create', () => {
         .toBe(templated.manifest.proposed.description);
     });
 
-  it('uses manifest schema v2 so a legacy dual-description intent cannot collide', async () => {
+  it('uses manifest schema v3 so a legacy dual-description intent cannot collide', async () => {
     const world = await createWorld();
     const derived = deriveListingCreateManifest(world.revision);
     const {
       inventoryProductDescription: _descriptionRemoved,
       aspects: _aspectsRemoved,
       listingDuration: _durationRemoved,
+      bestOfferEnabled: _offersRemoved,
       ...legacyProposed
     } =
       derived.manifest.proposed;
@@ -857,7 +878,7 @@ describe('listing-lifecycle operator CLI — create', () => {
       schemaVersion: 1,
       proposed: legacyProposed,
     };
-    expect(derived.manifest.schemaVersion).toBe(2);
+    expect(derived.manifest.schemaVersion).toBe(3);
     expect(sha256Digest(legacyManifest)).not.toBe(derived.manifestDigest);
   });
 
