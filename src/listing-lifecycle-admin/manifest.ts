@@ -120,7 +120,8 @@ export const MAX_INVENTORY_PRODUCT_DESCRIPTION_LENGTH = 4_000;
 export const MAX_OFFER_LISTING_DESCRIPTION_LENGTH = 500_000;
 
 export type ListingCreateManifest = Readonly<{
-  schemaVersion: 2;
+  /** Version 2 is retained only for matching prior approvals. */
+  schemaVersion: 2 | 3;
   scope: typeof LISTING_DRAFT_SCOPE;
   action: 'create_ebay_listing';
   descriptionPlacement: 'inventory_product_and_offer_listing_split';
@@ -154,6 +155,8 @@ export type ListingCreateManifest = Readonly<{
     price: Readonly<{ amount: string; currency: string }>;
     quantity: number;
     listingDuration: 'GTC';
+    /** Required for every new dispatch. Absent on historical v2 approvals. */
+    bestOfferEnabled?: true;
   }>;
 }>;
 
@@ -309,15 +312,23 @@ function assertUnmanagedIdentity(identity: ListingIdentity): void {
 export function deriveListingCreateManifest(
   revision: ListingRevision,
 ): DerivedListingCreateManifest {
-  return deriveCreateManifest(revision, false);
+  return deriveCreateManifest(revision, 'best_offer');
+}
+
+/** Price-based fulfillment before Best Offer was part of the approval. */
+export function derivePriceOnlyListingCreateManifest(revision: ListingRevision): DerivedListingCreateManifest {
+  return deriveCreateManifest(revision, 'price_policy');
 }
 
 /** Reproduce the digest of a create approved before price-based selection. */
 export function deriveLegacyListingCreateManifest(revision: ListingRevision): DerivedListingCreateManifest {
-  return deriveCreateManifest(revision, true);
+  return deriveCreateManifest(revision, 'draft_policy');
 }
 
-function deriveCreateManifest(revision: ListingRevision, legacy: boolean): DerivedListingCreateManifest {
+function deriveCreateManifest(
+  revision: ListingRevision,
+  version: 'draft_policy' | 'price_policy' | 'best_offer',
+): DerivedListingCreateManifest {
   assertUnmanagedIdentity(revision.identity);
 
   const title = requireProposed(revision, 'title');
@@ -337,14 +348,14 @@ function deriveCreateManifest(revision: ListingRevision, legacy: boolean): Deriv
   const priceSource = revisionField(revision, 'price')?.sourceValue ?? null;
   if (priceSource === null) deny('CREATE_REQUIRED_FIELD_MISSING', 'price');
   const price = parseMoney(priceSource as string);
-  const fulfillmentPolicyId = legacy ? requireProposed(revision, 'fulfillment_policy')
+  const fulfillmentPolicyId = version === 'draft_policy' ? requireProposed(revision, 'fulfillment_policy')
     : fulfillmentPolicyForPrice(price);
   const quantitySource = revisionField(revision, 'quantity')?.sourceValue ?? null;
   if (quantitySource === null) deny('CREATE_REQUIRED_FIELD_MISSING', 'quantity');
   const quantity = parseQuantity(quantitySource as string);
 
   const manifest: ListingCreateManifest = Object.freeze({
-    schemaVersion: 2 as const,
+    schemaVersion: version === 'best_offer' ? 3 : 2,
     scope: LISTING_DRAFT_SCOPE,
     action: 'create_ebay_listing' as const,
     descriptionPlacement: 'inventory_product_and_offer_listing_split' as const,
@@ -371,6 +382,7 @@ function deriveCreateManifest(revision: ListingRevision, legacy: boolean): Deriv
       price: Object.freeze(price),
       quantity,
       listingDuration: 'GTC' as const,
+      ...(version === 'best_offer' ? { bestOfferEnabled: true as const } : {}),
     }),
   });
   return Object.freeze({ manifest, manifestDigest: sha256Digest(manifest) });
@@ -442,6 +454,13 @@ const PREVALIDATION_POLICY_ID = /^[1-9][0-9]{0,18}$/;
  */
 const PREVALIDATION_MERCHANT_LOCATION_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,35}$/;
 
+function requireCurrentCreateManifest(manifest: ListingCreateManifest): void {
+  if (manifest.schemaVersion !== 3 || manifest.action !== 'create_ebay_listing'
+    || manifest.proposed.bestOfferEnabled !== true) {
+    deny('CREATE_PAYLOAD_INVALID');
+  }
+}
+
 /**
  * Bounded local pre-publish validation (Brain L30/L34): before ANY provider
  * write, prove with fixed codes the documented publish prerequisites that
@@ -454,6 +473,7 @@ const PREVALIDATION_MERCHANT_LOCATION_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,35}$/
  * historical job regardless of newer validation rules (L32).
  */
 export function prevalidateListingCreateManifest(manifest: ListingCreateManifest): void {
+  requireCurrentCreateManifest(manifest);
   const { proposed } = manifest;
   if (!PREVALIDATION_CATEGORY_ID.test(proposed.categoryId)) {
     deny('CREATE_PREVALIDATION_CATEGORY_ID', 'category');
@@ -538,9 +558,7 @@ export type ListingCreatePayloads = Readonly<{
  * manifest's proposed values is ever serialized.
  */
 export function buildListingCreatePayloads(manifest: ListingCreateManifest): ListingCreatePayloads {
-  if (manifest.schemaVersion !== 2 || manifest.action !== 'create_ebay_listing') {
-    deny('CREATE_PAYLOAD_INVALID');
-  }
+  requireCurrentCreateManifest(manifest);
   const { proposed } = manifest;
   const product: Record<string, unknown> = {
     title: proposed.title,
@@ -563,6 +581,8 @@ export function buildListingCreatePayloads(manifest: ListingCreateManifest): Lis
     availableQuantity: proposed.quantity,
     categoryId: proposed.categoryId,
     listingPolicies: {
+      // eBay's "Allow offers" switch. Leave both automatic price thresholds unset.
+      bestOfferTerms: { bestOfferEnabled: proposed.bestOfferEnabled },
       fulfillmentPolicyId: proposed.fulfillmentPolicyId,
       paymentPolicyId: proposed.paymentPolicyId,
       returnPolicyId: proposed.returnPolicyId,

@@ -52,6 +52,7 @@ import {
   classifyEndOutcome,
   deriveLegacyListingCreateManifest,
   deriveListingCreateManifest,
+  derivePriceOnlyListingCreateManifest,
   deriveListingEndManifest,
   ListingLifecycleManifestError,
   prevalidateListingCreateManifest,
@@ -322,6 +323,16 @@ function loadLatestRevision(
   return revision as ListingRevision;
 }
 
+// The price-based release stopped requiring a saved fulfillment policy.
+// Match those jobs even when there is no older draft-policy digest to check.
+function historicalCreateDerivations(revision: ListingRevision) {
+  const versions = [derivePriceOnlyListingCreateManifest];
+  if (revision.fields.some((field) => field.field === 'fulfillment_policy' && field.proposedValue)) {
+    versions.push(deriveLegacyListingCreateManifest);
+  }
+  return versions;
+}
+
 function createManifestWithTemplate(
   derived: DerivedListingCreateManifest,
   revision: ListingRevision,
@@ -412,6 +423,7 @@ function createManifestSummary(target: DerivedCreateTarget): Record<string, unkn
       price: manifest.proposed.price,
       quantity: manifest.proposed.quantity,
       listingDuration: manifest.proposed.listingDuration,
+      bestOfferEnabled: manifest.proposed.bestOfferEnabled,
     },
     ...(target.descriptionTemplate === null
       ? {}
@@ -1060,11 +1072,10 @@ export function buildListingLifecycleAdminProgram(
         try {
           const sourceIdentity = sourceVariantIdentity(target.basis.identity.shopifyVariantGid);
           const targetIdentity = createTargetIdentity(target.basis.identity.rawSku);
-          // Changing the policy must not allow replay of the same previously
-          // dispatched revision under a different manifest digest.
-          if (target.revision.fields.some((field) => field.field === 'fulfillment_policy' && field.proposedValue)) {
+          // A new offer setting must never authorize a second create for a spent draft.
+          for (const derive of historicalCreateDerivations(target.revision)) {
             const legacy = createManifestWithTemplate(
-              deriveLegacyListingCreateManifest(target.revision), target.revision, options.descriptionTemplate,
+              derive(target.revision), target.revision, options.descriptionTemplate,
             );
             const oldIntentKey = deriveIdempotencyKey({
               scopeKey: deriveScopeKey(MIGRATION_SCOPE),
@@ -1473,7 +1484,7 @@ export function buildListingLifecycleAdminProgram(
             const job = store.getJobStatus(options.jobId);
             if (job?.responsibility !== 'listingCreate') return deny('CREATE_INTENT_NOT_FOUND');
             let derived: DerivedListingCreateManifest | null = null;
-            for (const derive of [deriveListingCreateManifest, deriveLegacyListingCreateManifest]) {
+            for (const derive of [deriveListingCreateManifest, ...historicalCreateDerivations(revision)]) {
               let candidate: DerivedListingCreateManifest;
               try {
                 candidate = createManifestWithTemplate(derive(revision), revision, options.descriptionTemplate);

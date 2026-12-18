@@ -23,6 +23,14 @@ interface HelpArticle {
 
 const articles: HelpArticle[] = [
   {
+    question: 'Does ProductPipeline allow offers on new eBay listings?',
+    category: 'eBay',
+    sort_order: 41,
+    answer: `Yes. Publish and Publish all ready enable Allow offers (Best Offer) on eligible new fixed-price listings. Buyers can still pay the full listing price. ProductPipeline leaves automatic acceptance and rejection amounts unset so you can review offers in eBay.
+
+To check a published item, open Listings, search for its SKU and look for Best offer under Content. You can also check Allow offers in eBay Seller Hub. Some categories do not support offers. Existing listings and relists that reuse an old offer keep their settings.`,
+  },
+  {
     question: 'How do I relist an eBay item after a canceled order?',
     category: 'eBay',
     sort_order: 40,

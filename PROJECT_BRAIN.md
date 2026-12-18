@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-18 new eBay listings
+
+The operator requested Allow offers on new listings. The shared create manifest now requests Best Offer without automatic acceptance or decline prices. The scope excludes changes to existing listings and retained offers. The network-free create tests cover both shipping policies and older approvals. Verify the next eligible live listing in Seller Hub or the listing detail.
+
 ### 2026-12-15 retained offer readback
 
 The first operator attempt after #293 reached the eBay verification step and stopped before a write. The screenshot establishes UNPUBLISHED / ENDED and a successful catalog match. It does not identify which field failed. The revised checks supplement incomplete offer results, retain exact SKU and listing evidence requirements, and report a specific refusal. On a manual eBay relist, check for a single matching active listing with no conflicting retained offer before attempting any further publication.
@@ -916,3 +920,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L150 (2026-12-15, manual publish progress).** A catalog row can exist to track an old eBay offer even after Shopify archives the product. Reserve `currentSku` for actual ready items, use `maintenanceSku` for a scheduled check, and wait for the ready count before displaying a position. Keep old-attempt verification for an approved ready SKU separate from the broader scheduled recovery pass.
 
 - **L151 (2026-12-15, retained offers after a canceled sale).** A restored Shopify quantity is insufficient evidence that a seller wants to reopen a previously ended eBay offer. Require a matching end record for automation or a signed-in confirmation of the exact offer. A published out-of-stock offer only needs stock restored. A previous sale has listing history and cannot be recovered by deleting a failed create.
+
+- **L152 (2026-12-18, Best Offer on new listings).** eBay uses `listingPolicies.bestOfferTerms.bestOfferEnabled` on the Inventory API offer. Schema v3 binds this value in the create approval. Reproduce both v2 digests for older attempts, including the price-based version with no saved fulfillment policy. Only v3 can create a new offer.
