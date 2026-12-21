@@ -23,6 +23,16 @@ interface HelpArticle {
 
 const articles: HelpArticle[] = [
   {
+    question: 'Why does a live eBay listing need a SKU check after a price change?',
+    category: 'eBay',
+    sort_order: 42,
+    answer: `ProductPipeline matches a Shopify SKU to the eBay custom label exactly. A price update from another system can also change the SKU. A missing slash or a slash replaced by a dash can break that match.
+
+1. Find the active item in eBay Seller Hub and verify the exact unit, including its serial number when available.
+2. Compare its custom label with the SKU in Shopify and the source record in Lightspeed. Check for other products using the same label before correcting a mismatch.
+3. Wait for the catalog to refresh and check that the item shows On eBay. Do not publish again, relist or clear eBay data to fix the mismatch.`,
+  },
+  {
     question: 'Does ProductPipeline allow offers on new eBay listings?',
     category: 'eBay',
     sort_order: 41,

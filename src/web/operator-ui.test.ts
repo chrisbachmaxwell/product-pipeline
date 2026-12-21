@@ -219,6 +219,20 @@ describe('stocked listings operator UI', () => {
     expect(listingAttentionText(refreshFailedRow)).toBe('Current state unavailable');
   });
 
+  it('shows an unsupported create SKU as a review issue and keeps the catalog readable', () => {
+    const row = listing({
+      lifecycleStatus: 'attention',
+      shopify: { ...listing().shopify!, sku: 'TEST/B-OB' },
+      ebay: { ...listing().ebay, sku: 'TEST/B-OB', state: 'attention', listingId: null, url: null, activeMatchCount: 0 },
+      audit: { ...listing().audit, unresolvedCount: 1, attentionReasons: ['shopify_sku_unsupported'] },
+    });
+    expect(isLiveCatalogResponse(response({
+      data: [row], summary: { ...response().summary, active: 0, attention: 1 },
+    }))).toBe(true);
+    expect(listingAttentionText(row)).toContain('Check the eBay custom label');
+    expect(canClearEbayDraft(row)).toBe(false);
+  });
+
   it('shows the first authoritative reason for attention', () => {
     expect(listingAttentionText(listing())).toBeNull();
     expect(listingAttentionText(listing({

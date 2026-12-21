@@ -33,6 +33,7 @@
  */
 import { aspectFillerArmed, fillMissingAspects, type AspectFillRequest, type AspectFillResult } from './aspect-filler.js';
 import { openListingControlStoreReadOnly } from '../listing-control-store/index.js';
+import { canCreateListingSku } from '../shared/listing-create-sku.js';
 import { info, warn } from '../utils/logger.js';
 import { LISTING_DRAFT_SCOPE } from './listing-draft-service.js';
 import {
@@ -45,7 +46,6 @@ import {
 } from './publish-replay.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from './order-import-trigger.js';
 
-const SKU_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
 export const MAX_ITEMS = 30;
@@ -605,7 +605,7 @@ export async function reviewPriorAttempts(actor: string, dependencies: PublishAl
   const prior: PriorApproval[] = [];
   for (const row of readyRows(snapshot.rows, dependencies.maxItems ?? MAX_ITEMS)) {
     const sku = row.shopify.sku;
-    if (!SKU_GRAMMAR.test(sku)) continue;
+    if (!canCreateListingSku(sku)) continue;
     const open = lookup(sku);
     if (!open || !observationWindowPassed(open)) continue;
     const revisionDigest = revision(row.id);
@@ -879,8 +879,8 @@ export function startPublishAllRun(
         const isLast = index === ready.length - 1;
         status.currentSku = sku;
         step('Preparing the draft');
-        if (!SKU_GRAMMAR.test(sku)) {
-          record({ sku, title, status: 'skipped', reason: 'The SKU contains characters eBay refuses — rename it in Shopify (no slashes or spaces).' });
+        if (!canCreateListingSku(sku)) {
+          record({ sku, title, status: 'skipped', reason: 'Unsupported SKU. Check for an existing eBay custom label before changing any SKU.' });
           continue;
         }
         if (row.readyToListGaps?.includes('condition')) {

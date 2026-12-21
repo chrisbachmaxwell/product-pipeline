@@ -6,6 +6,7 @@ export type AuthoritativeListingStatus = 'active' | 'not_listed' | 'sold_out' | 
 export type ListingAttentionReason =
   | 'shopify_product_not_active'
   | 'shopify_sku_missing'
+  | 'shopify_sku_unsupported'
   | 'shopify_sku_duplicate'
   | 'shopify_sku_near_collision'
   | 'ebay_sku_near_collision'

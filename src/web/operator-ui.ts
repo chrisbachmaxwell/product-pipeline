@@ -179,6 +179,7 @@ export const isLiveCatalogResponse = (
   const validAttentionReasons = new Set<AuthoritativeListingItem['audit']['attentionReasons'][number]>([
     'shopify_product_not_active',
     'shopify_sku_missing',
+    'shopify_sku_unsupported',
     'shopify_sku_duplicate',
     'shopify_sku_near_collision',
     'ebay_sku_near_collision',
@@ -365,6 +366,7 @@ export const listingAttentionText = (listing: AuthoritativeListingItem): string 
   const labels: Record<AuthoritativeListingItem['audit']['attentionReasons'][number], string> = {
     shopify_product_not_active: 'Product is not active',
     shopify_sku_missing: 'SKU is missing',
+    shopify_sku_unsupported: 'SKU cannot be published. Check the eBay custom label.',
     shopify_sku_duplicate: 'Duplicate Shopify SKU',
     shopify_sku_near_collision: 'Two products have almost the same SKU',
     ebay_sku_near_collision: 'An eBay listing has an almost-matching SKU',

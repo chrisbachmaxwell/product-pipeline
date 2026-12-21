@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-18. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-21. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-21: Keep SKU mismatches out of Ready to list
+
+After repricing, an active eBay item appeared ready to publish because the Shopify SKU contained a slash absent from the eBay custom label. The catalog now flags possible slash differences for review when there is no exact active match. It keeps the two records separate and prevents publication or relisting on that evidence. The catalog and batch publisher also apply the same SKU requirements to new listings. Exact live matches, including sold-out items, retain their normal processing.
 
 ### 2026-12-18: Enable Allow offers for new eBay listings
 
