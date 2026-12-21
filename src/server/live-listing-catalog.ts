@@ -1,5 +1,6 @@
 import { deriveCondition } from '../shared/condition-tags.js';
 import { hasEbayHoldTag } from '../shared/ebay-hold-tag.js';
+import { canCreateListingSku } from '../shared/listing-create-sku.js';
 import { parseRestockTarget, type RestockTarget } from '../shared/restock-offer.js';
 
 export type LiveListingStatus = 'active' | 'not_listed' | 'sold_out' | 'attention' | 'unknown';
@@ -7,6 +8,7 @@ export type LiveListingStatus = 'active' | 'not_listed' | 'sold_out' | 'attentio
 export type ListingAttentionReason =
   | 'shopify_product_not_active'
   | 'shopify_sku_missing'
+  | 'shopify_sku_unsupported'
   | 'shopify_sku_duplicate'
   | 'shopify_sku_near_collision'
   | 'ebay_sku_near_collision'
@@ -166,9 +168,8 @@ export type LiveListingCatalogRow = Readonly<{
   }>;
   lifecycleStatus: LiveListingStatus;
   /**
-   * Operator-tagged `ready` queue: the product carries the `ready` tag, is
-   * ACTIVE with positive known stock, has no active eBay match and no eBay
-   * artifacts, and its SKU is present and unambiguous (zero attention
+   * The product is ACTIVE with positive known stock, has no active eBay
+   * match and no eBay artifacts, and its SKU is publishable and unambiguous (zero attention
    * reasons). Purely computed — never a write trigger. Always set on built
    * rows; optional so pre-existing fixtures compile (absent means false).
    */
@@ -295,14 +296,24 @@ function nearCollisionSkus(
   return collisions;
 }
 
+// A POS update can restore a slash that was removed or replaced for eBay.
+// These spellings are only evidence to block a new listing. Never use them
+// to attribute an offer, match an order, or direct a price or stock change.
+function slashAlternatives(key: string): string[] {
+  return key.includes('/') ? [key.replaceAll('/', ''), key.replaceAll('/', '-')] : [];
+}
+
 function crossSourceNearCollisionShopifySkus(
   shopifyValues: readonly { sku: string }[],
   ebayValues: readonly { sku: string }[],
+  activeBySku: ReadonlyMap<string, readonly CapturedEbayActiveListing[]>,
 ): Set<string> {
   const ebayRawByNormalized = new Map<string, Set<string>>();
+  const ebaySlashAlternatives = new Set<string>();
   for (const value of ebayValues) {
     if (value.sku === '') continue;
     const key = normalizedSku(value.sku);
+    for (const alternative of slashAlternatives(key)) ebaySlashAlternatives.add(alternative);
     const rawValues = ebayRawByNormalized.get(key) ?? new Set<string>();
     rawValues.add(value.sku);
     ebayRawByNormalized.set(key, rawValues);
@@ -311,8 +322,12 @@ function crossSourceNearCollisionShopifySkus(
   const affectedShopifySkus = new Set<string>();
   for (const value of shopifyValues) {
     if (value.sku === '') continue;
-    const ebayRawValues = ebayRawByNormalized.get(normalizedSku(value.sku));
-    if (ebayRawValues && [...ebayRawValues].some((rawSku) => rawSku !== value.sku)) {
+    const key = normalizedSku(value.sku);
+    const ebayRawValues = ebayRawByNormalized.get(key);
+    // An exact but ended offer must not hide a differently labeled live listing.
+    const slashConflict = !activeBySku.has(value.sku) && (ebaySlashAlternatives.has(key)
+      || slashAlternatives(key).some((alternative) => ebayRawByNormalized.has(alternative)));
+    if (slashConflict || (ebayRawValues && [...ebayRawValues].some((rawSku) => rawSku !== value.sku))) {
       affectedShopifySkus.add(value.sku);
     }
   }
@@ -448,11 +463,12 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     ...input.ebayOffers,
   ];
   const nearEbay = nearCollisionSkus(ebaySkuValues);
+  const activeBySku = groupBy(input.ebayActiveListings, (value) => value.sku);
   const crossSourceNear = crossSourceNearCollisionShopifySkus(
     input.shopifyVariants,
     ebaySkuValues,
+    activeBySku,
   );
-  const activeBySku = groupBy(input.ebayActiveListings, (value) => value.sku);
   const activeByListingId = groupBy(input.ebayActiveListings, (value) => value.listingId);
   const offersByListingId = groupBy(input.ebayOffers, (value) => value.listingId ?? '');
   const inventoryBySku = groupBy(input.ebayInventoryItems, (value) => value.sku);
@@ -600,6 +616,14 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
       unpublishedArtifactSkuCount += 1;
     }
 
+    // Only check the create grammar for an otherwise eligible new listing.
+    // Live exact matches (including legacy slash SKUs) still need stock sync.
+    const createCandidate = !heldFromEbay && variant.productStatus.toUpperCase() === 'ACTIVE'
+      && variant.available !== null && variant.available > 0
+      && activeMatches.length === 0 && inventoryItems.length === 0 && offers.length === 0
+      && reasons.size === 0;
+    if (createCandidate && !canCreateListingSku(variant.sku)) reasons.add('shopify_sku_unsupported');
+
     const lifecycleStatus: LiveListingStatus = retainedSoldOutOffer ? 'sold_out'
       : reasons.size > 0 ? 'attention'
         : activeMatches.length === 1 ? 'active' : 'not_listed';
@@ -614,14 +638,7 @@ export function buildLiveListingCatalogSnapshot(input: Readonly<{
     // a `ready` tag; that gate is gone, tags remain captured for future
     // use.) The one tag that DOES gate it is the operator's `no-ebay`
     // hold (2026-10-07): tagged products stay off eBay until untagged.
-    const readyToList = !heldFromEbay
-      && variant.productStatus.toUpperCase() === 'ACTIVE'
-      && variant.available !== null && variant.available > 0
-      && activeMatches.length === 0
-      && inventoryItems.length === 0
-      && offers.length === 0
-      && variant.sku.trim() !== ''
-      && reasons.size === 0;
+    const readyToList = createCandidate && reasons.size === 0;
 
     const readyToListGaps = readyToList && deriveCondition(variant.productTags, variant.title) === null
       ? Object.freeze(['condition' as const])

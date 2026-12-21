@@ -608,6 +608,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-21 SKU changes after repricing
+
+Shopify and Seller Hub showed the same camera with and without a slash in its SKU. Shopify events did not establish which system changed it. The catalog now checks slash variants for review only. A matching price or similar SKU cannot authorize a mapping. Confirm exact labels in the source inventory system, Shopify and Seller Hub before correcting records.
+
 ### 2026-12-18 new eBay listings
 
 The operator requested Allow offers on new listings. The shared create manifest now requests Best Offer without automatic acceptance or decline prices. The scope excludes changes to existing listings and retained offers. The network-free create tests cover both shipping policies and older approvals. Verify the next eligible live listing in Seller Hub or the listing detail.
@@ -922,3 +926,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L151 (2026-12-15, retained offers after a canceled sale).** A restored Shopify quantity is insufficient evidence that a seller wants to reopen a previously ended eBay offer. Require a matching end record for automation or a signed-in confirmation of the exact offer. A published out-of-stock offer only needs stock restored. A previous sale has listing history and cannot be recovered by deleting a failed create.
 
 - **L152 (2026-12-18, Best Offer on new listings).** eBay uses `listingPolicies.bestOfferTerms.bestOfferEnabled` on the Inventory API offer. Schema v3 binds this value in the create approval. Reproduce both v2 digests for older attempts, including the price-based version with no saved fulfillment policy. Only v3 can create a new offer.
+
+- **L153 (2026-12-21, slash variants).** Compare both omitted slashes and slashes replaced by dashes when checking for potential duplicates. An old exact inventory item or ended offer must not hide a live listing with a similar label. Keep exact active matches unchanged. Never use the comparison as a substitute for exact SKU identity in stock, price or order operations.

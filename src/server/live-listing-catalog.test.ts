@@ -267,6 +267,14 @@ describe('live listing catalog truth reducer', () => {
         .rows[0]?.ebay.restockOffer?.offerId).toBe('2101');
     });
 
+    it('never relists an ended offer alongside a live slash variant', () => {
+      const built = snapshot({ ...restocked, active: [active('101', 'SAFE/SKU')] });
+      const row = built.rows.find((entry) => entry.shopify)!;
+      expect(row.audit.attentionReasons).toContain('ebay_sku_near_collision');
+      expect(row.ebay.restockOffer).toBeUndefined();
+      expect(row.readyToList).toBe(false);
+    });
+
     it('refuses drafts, unknown history, extra offers and conflicting listings on any SKU', () => {
       const published = { ...prior, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' };
       for (const data of [
@@ -312,6 +320,55 @@ describe('live listing catalog truth reducer', () => {
 
     const draft = snapshot({ variants: [variant({ productStatus: 'DRAFT' })] }).rows[0]!;
     expect(draft.audit.attentionReasons).toContain('shopify_product_not_active');
+  });
+
+  it.each([
+    ['CAM-X/B-OB', 'CAM-XB-OB'],
+    ['CAM-X/B-OB', 'CAM-X-B-OB'],
+    ['CAM-XB-OB', 'CAM-X/B-OB'],
+    ['CAM-X-B-OB', 'CAM-X/B-OB'],
+  ])('keeps a changed SKU %s out of the queue without claiming eBay label %s', (sku, label) => {
+    const built = snapshot({
+      variants: [variant({ sku, price: { amount: '549.95', currency: 'USD' } })],
+      active: [active('101', label)],
+    });
+    const page = projectLiveListingCatalogPage(built, {
+      ready: true, offset: 0, limit: 10, nowEpochMs: Date.parse(observedAtUtc),
+    });
+    expect(page).toMatchObject({ total: 0, data: [], summary: { readyToList: 0, active: 0 } });
+    expect(built.coverage.join.ebayNearCollisionCount).toBe(1);
+    expect(built.rows.find((row) => row.shopify)).toMatchObject({
+      lifecycleStatus: 'attention', readyToList: false,
+      ebay: { activeMatchCount: 0, listingId: null, offerId: null },
+      audit: { attentionReasons: ['ebay_sku_near_collision'] },
+    });
+    expect(built.rows.find((row) => !row.shopify)?.ebay.listingId).toBe('101');
+  });
+
+  it('keeps exact listings linked across price changes and never merges punctuation variants', () => {
+    const activeListings = [active('100', 'CAM-X/B-OB'), active('101', 'CAM-XB-OB')];
+    for (const available of [0, 1]) {
+      const built = snapshot({
+        active: activeListings,
+        variants: [variant({ sku: 'CAM-X/B-OB', available, price: { amount: '2499.95', currency: 'USD' } })],
+      });
+      expect(built.rows.find((row) => row.shopify)).toMatchObject({
+        lifecycleStatus: 'active', readyToList: false,
+        ebay: { activeMatchCount: 1, listingId: '100' }, audit: { attentionReasons: [] },
+      });
+    }
+    expect(snapshot({ variants: [variant({ sku: 'CAM-X-B-OB' })], active: [active('101', 'CAM-XB-OB')] })
+      .summary.readyToList).toBe(1);
+  });
+
+  it('flags an unsupported new SKU even when no eBay match is visible', () => {
+    for (const sku of ['CAM-X/B-OB', 'CAM X', 'X'.repeat(51)]) {
+      const built = snapshot({ variants: [variant({ sku })] });
+      expect(built.rows[0]).toMatchObject({
+        lifecycleStatus: 'attention', readyToList: false,
+        audit: { attentionReasons: ['shopify_sku_unsupported'] },
+      });
+    }
   });
 
   it('fails closed on repeated stable IDs and count mismatches', () => {

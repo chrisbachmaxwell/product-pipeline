@@ -514,6 +514,21 @@ const ListingDetail: React.FC = () => {
           </Text>
         </InlineStack>
 
+        {catalog.shopify && (catalog.audit.attentionReasons.includes('ebay_sku_near_collision')
+          || catalog.audit.attentionReasons.includes('shopify_sku_unsupported')) && (
+          <Banner
+            tone="warning"
+            title={catalog.audit.attentionReasons.includes('ebay_sku_near_collision')
+              ? 'A similar SKU exists on eBay'
+              : 'This SKU cannot be used for a new listing'}
+          >
+            <Text as="p">
+              Check the custom label in eBay Seller Hub before publishing. For a live item, verify
+              the exact product and match its SKU across Lightspeed, Shopify and eBay, including
+              slashes and dashes. Wait for the catalog to refresh. Do not publish a second listing.
+            </Text>
+          </Banner>
+        )}
         {relist && (
           <RelistOffer
             key={JSON.stringify(relist)}
