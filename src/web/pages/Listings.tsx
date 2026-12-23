@@ -22,6 +22,7 @@ import { ProductIcon, SearchIcon } from '@shopify/polaris-icons';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuthoritativeListings } from '../hooks/useAuthoritativeListings';
 import { apiClient } from '../hooks/useApi';
+import { usePriceResync } from '../hooks/usePriceResync';
 import {
   formatListingPrice,
   formatVerifiedAt,
@@ -47,6 +48,7 @@ type PriorAttempt = { sku: string; approval: string };
 
 const Listings: React.FC = () => {
   const navigate = useNavigate();
+  const prices = usePriceResync();
   const [searchParams] = useSearchParams();
   const [filter, setFilter] = useState<ListingFilter | 'ready'>(
     searchParams.get('filter') === 'ready' ? 'ready' : 'all',
@@ -171,12 +173,13 @@ const Listings: React.FC = () => {
         disabled: publishAllRunning || starting || priorAttempts !== null,
         onAction: () => { void startPublishAll(); },
       }}
-      secondaryActions={nextReview ? [{
+      secondaryActions={[prices.action, ...(nextReview ? [{
         content: 'Review next',
         onAction: () => navigate(`/listings/${encodeURIComponent(nextReview.id)}`),
-      }] : undefined}
+      }] : [])]}
     >
       <BlockStack gap="400">
+        {prices.banner}
         {priorAttempts && (
           <Card>
             <BlockStack gap="300">

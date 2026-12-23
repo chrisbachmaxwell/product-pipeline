@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { openListingControlStoreReadOnly } from '../../listing-control-store/index.js';
 import { info, warn } from '../../utils/logger.js';
 import { LISTING_DRAFT_SCOPE } from '../listing-draft-service.js';
+import { invalidateListingDetails } from '../listing-workspace-reader.js';
 import {
   findUnresolvedListingCreateFromArgv,
   findUnresolvedListingCreateRecoveryFromArgv,
 } from '../migration-state-reader.js';
 import { apiPrincipal } from '../middleware/auth.js';
-import { configuredSweepArgv } from '../inventory-sweep-trigger.js';
+import { configuredSweepArgv, priceSweepTrigger } from '../inventory-sweep-trigger.js';
 import { publishRetainedOffer } from './listing-relist.js';
 import { priorCreateBlocker } from '../publish-replay.js';
 import { releasePublishLock, tryAcquirePublishLock } from '../publish-all.js';
@@ -36,6 +38,7 @@ import { createProcessStepRunner, substituteArgv, type StepRunner } from '../ord
  */
 
 const EXACT_ROUTE = '/api/listing-publish';
+const PRICE_STATUS_ROUTE = '/api/listing-price-sync';
 const RECOVERY_ROUTE = '/api/listing-recovery';
 const EXACT_STORE = 'usedcameragear.myshopify.com';
 const CATALOG_ID = /^shopify-variant:gid:\/\/shopify\/ProductVariant\/[0-9]+$/u;
@@ -62,6 +65,7 @@ function parseArgvEnv(name: string): readonly string[] | null {
 
 export function createListingPublishRouter(dependencies: Readonly<{
   runStep?: StepRunner;
+  priceResync?: typeof priceSweepTrigger.priceResync;
   restockArgv?: readonly string[] | null;
   preflightArgv?: readonly string[] | null;
   dispatchArgv?: readonly string[] | null;
@@ -79,6 +83,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
   sleep?: (ms: number) => Promise<void>;
 }> = {}): Router {
   const runStep = dependencies.runStep ?? createProcessStepRunner();
+  const priceResync = dependencies.priceResync ?? priceSweepTrigger.priceResync;
   const refreshCatalog = dependencies.refreshCatalog
     ?? (async () => (await import('../live-listing-catalog-source.js'))
       .getLiveListingCatalogSnapshot.refresh());
@@ -230,6 +235,18 @@ export function createListingPublishRouter(dependencies: Readonly<{
   }
   const router = Router();
 
+  router.get(PRICE_STATUS_ROUTE, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const principal = apiPrincipal(req);
+    if (req.originalUrl !== PRICE_STATUS_ROUTE || principal?.kind !== 'shopify_session'
+      || principal.shopifyStoreDomain !== EXACT_STORE || !principal.subject
+      || principal.actorId !== `shopify-user:${principal.subject}`) {
+      res.status(403).json({ error: 'Price sync requires a signed-in Shopify session.' });
+      return;
+    }
+    res.json(priceResync.status());
+  });
+
   router.post(EXACT_ROUTE, async (req: Request, res: Response) => {
     try {
       if (req.originalUrl !== EXACT_ROUTE) {
@@ -238,8 +255,30 @@ export function createListingPublishRouter(dependencies: Readonly<{
       }
       const principal = apiPrincipal(req);
       if (principal?.kind !== 'shopify_session' || principal.shopifyStoreDomain !== EXACT_STORE
-        || principal.subject === null || principal.actorId !== `shopify-user:${principal.subject}`) {
+        || !principal.subject || principal.actorId !== `shopify-user:${principal.subject}`) {
         res.status(403).json({ error: 'Publishing requires a signed-in Shopify session' });
+        return;
+      }
+      // Use the exact single-publish route because older servers reject
+      // a payload without a draft. Publish-all accepts an empty body.
+      if (req.body && Object.hasOwn(req.body, 'resyncPrices')) {
+        res.set('Cache-Control', 'no-store');
+        if (req.body.resyncPrices !== true || Object.keys(req.body).length !== 1) {
+          res.status(400).json({ error: 'Only the price sync action is allowed.' });
+          return;
+        }
+        const actor = createHash('sha256').update(principal.actorId).digest('hex');
+        const status = priceResync.start(actor, async () => {
+          invalidateListingDetails();
+          await refreshCatalog();
+        });
+        if (status === 'rate-limited') {
+          res.status(429).json({ error: 'Please wait one minute between price syncs.' });
+        } else if (status.state === 'disabled') {
+          res.status(409).json({ error: 'eBay price sync is disabled on this server.' });
+        } else {
+          res.status(202).json(status);
+        }
         return;
       }
       // Publish either an exact retained offer or an approved new draft.

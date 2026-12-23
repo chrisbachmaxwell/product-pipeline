@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMigrationStore,
   deriveScopeKey,
@@ -17,6 +17,9 @@ import {
 } from '../../migration-store/index.js';
 import { LISTING_DRAFT_SCOPE } from '../../listing-control-config.js';
 import { deriveListingDraftBasis } from '../../server/listing-draft-service.js';
+import * as catalog from '../../server/live-listing-catalog-source.js';
+import * as detail from '../../server/enriched-listing-detail.js';
+import { buildLiveListingCatalogSnapshot } from '../../server/live-listing-catalog.js';
 import type { ListingWorkspaceDto } from '../../server/listing-workspace-reader.js';
 import {
   deriveAlignmentManifest,
@@ -49,6 +52,7 @@ const EVIDENCE_B = `sha256:${'b'.repeat(64)}`;
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -160,6 +164,7 @@ type CapturedRequest = {
 
 type World = {
   migrationDatabasePath: string;
+  adapter: ReturnType<typeof createPriceInventoryDispatchAdapter>;
   setWorkspace: (dto: ListingWorkspaceDto) => void;
   requests: CapturedRequest[];
   setEntryStatusCode: (statusCode: number) => void;
@@ -247,6 +252,7 @@ function createWorld(initial: ListingWorkspaceDto = workspace()): World {
 
   return {
     migrationDatabasePath,
+    adapter,
     setWorkspace: (dto) => { current = dto; },
     requests,
     setEntryStatusCode: (statusCode) => { entryStatusCode = statusCode; },
@@ -282,6 +288,173 @@ function lastJson(lines: string[]): Record<string, unknown> {
   expect(lines.length).toBeGreaterThan(0);
   return JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>;
 }
+
+// Keep the real workspace, migration journal, price adapter and readback.
+// Stub only the provider reads and transport, including the shared UI cache
+// which must never be used as a fallback by the price sweep.
+async function priceSweepWorld() {
+  const world = createWorld();
+  await world.run(establishArguments('price', world.migrationDatabasePath));
+  const observedAtUtc = new Date().toISOString();
+  const snapshot = buildLiveListingCatalogSnapshot({
+    observedAtUtc,
+    shopifyVariants: [workspace({ shopifyPrice: '44.00' }).catalog.shopify!],
+    ebayActiveListings: [{ listingId: LISTING_ID, sku: SKU }],
+    ebayInventoryItems: [{ sku: SKU }],
+    ebayOffers: [{ sku: SKU, offerId: OFFER_ID, listingId: LISTING_ID,
+      status: 'PUBLISHED', listingStatus: 'ACTIVE' }],
+    coverage: {
+      shopify: {
+        source: 'shopify-admin-graphql', storeDomain: MIGRATION_SCOPE.shopifyStoreDomain,
+        shopId: 'gid://shopify/Shop/1', observedAtUtc, paginationComplete: true,
+        variantPageCount: 1, totalVariantsCaptured: 1, positiveStockVariants: 1,
+        excludedZeroInventory: 0, excludedUnknownInventory: 0, productStatusCounts: { ACTIVE: 1 },
+      },
+      ebay: {
+        source: 'ebay-trading-api+ebay-inventory-api', sellerAccountVerified: true,
+        observedAtUtc, marketplaceId: 'EBAY_US',
+        trading: { paginationComplete: true, activeListingCount: 1, pageCount: 1 },
+        inventory: {
+          inventoryItemsComplete: true, inventoryItemPageCount: 1, inventoryItemCount: 1,
+          offersComplete: true, offerPageCount: 1, offerCount: 1, unpublishedArtifactsChecked: true,
+        },
+      },
+    },
+  });
+  const row = snapshot.rows[0];
+  const capture = vi.spyOn(catalog, 'captureLiveListingCatalog').mockResolvedValue(snapshot);
+  const cached = vi.spyOn(catalog, 'getLiveListingCatalogSnapshot').mockResolvedValue(snapshot);
+  vi.spyOn(catalog, 'getRuntimeEbayReadToken').mockResolvedValue('test-token');
+  const read = vi.fn(async () => workspace({
+    ebayPrice: world.requests.length ? '44.0' : '39.95',
+  }).ebayDetail!);
+  vi.spyOn(detail, 'createEnrichedListingDetailReader').mockReturnValue(read);
+  async function sweep(extra: string[] = []) {
+    await buildPriceInventoryAdminProgram({
+      createAdapter: () => world.adapter,
+      io: world.io,
+    }).parseAsync(['align-sweep', '--field', 'price', '--confirm-sweep',
+      '--confirm-scope', deriveScopeKey(MIGRATION_SCOPE),
+      '--migration-store', world.migrationDatabasePath, ...extra], { from: 'user' });
+  }
+  return { ...world, sweep, snapshot, row, capture, cached, read };
+}
+
+describe('price sweep verification', () => {
+  it('captures on every run and reads eBay again to confirm the new price', async () => {
+    const world = await priceSweepWorld();
+    await world.sweep();
+    expect(world.read).toHaveBeenCalledTimes(2);
+    expect(world.requests).toHaveLength(1);
+    expect(world.requests[0].body).toContain('44.00');
+    expect(world.requests[0].body).not.toMatch(/quantity/i);
+    expect(lastJson(world.stdout)).toMatchObject({
+      scanned: 1, aligned: 1, failed: 0,
+      results: [{ sku: SKU, status: 'dispatched-and-reconciled', resolution: 'resolved_existing' }],
+    });
+    await world.sweep();
+    expect(world.capture).toHaveBeenCalledTimes(2);
+    expect(world.cached).not.toHaveBeenCalled();
+    expect(lastJson(world.stdout)).toMatchObject({ aligned: 0, skippedNoDrift: 1 });
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('stops on a failed capture even when a dashboard snapshot exists', async () => {
+    const world = await priceSweepWorld();
+    world.capture.mockRejectedValueOnce(new Error('capture unavailable'));
+    await world.sweep();
+    expect(lastJson(world.stderr)).toMatchObject({ command: 'align-sweep', status: 'denied' });
+    expect(world.cached).not.toHaveBeenCalled();
+    expect(world.read).not.toHaveBeenCalled();
+    expect(world.requests).toHaveLength(0);
+  });
+
+  it('requires a live, fixed-price USD listing with a readable price', async () => {
+    const world = await priceSweepWorld();
+    const detail = workspace().ebayDetail!;
+    const { lifecycle, commerce } = detail.actual;
+    for (const change of [
+      { lifecycle: { ...lifecycle, active: false } },
+      { lifecycle: { ...lifecycle, format: 'Chinese' } },
+      { commerce: { ...commerce, price: null } },
+      { commerce: { ...commerce, price: { value: '39.95', currency: 'CAD' } } },
+    ]) {
+      world.read.mockResolvedValueOnce({ ...detail, actual: { ...detail.actual, ...change } });
+      await world.sweep();
+      expect(lastJson(world.stdout)).toMatchObject({ aligned: 0, failed: 1,
+        results: [{ code: 'REALIGN_PRICE_UNVERIFIED' }] });
+    }
+    expect(world.requests).toHaveLength(0);
+  });
+
+  it('counts a rejected update against the price action limit', async () => {
+    const world = await priceSweepWorld();
+    const { row } = world;
+    world.capture.mockResolvedValueOnce({
+      ...world.snapshot, rows: [row, { ...row, id: row.id + '1' }],
+    });
+    world.setEntryStatusCode(400);
+    await world.sweep(['--max-actions', '1']);
+    expect(world.requests).toHaveLength(1);
+    expect(lastJson(world.stdout)).toMatchObject({
+      candidates: 2, scanned: 1, aligned: 0, failed: 1, externalCommerceWritesAttempted: 1,
+    });
+  });
+
+  it('excludes held, inactive, sold-out and ambiguous items from the price count', async () => {
+    const world = await priceSweepWorld();
+    const { row } = world;
+    world.capture.mockResolvedValueOnce({
+      ...world.snapshot, rows: [
+        { ...row, shopify: { ...row.shopify!, productTags: [' NO-EBAY '] } },
+        { ...row, shopify: { ...row.shopify!, productStatus: 'ARCHIVED' } },
+        { ...row, shopify: { ...row.shopify!, available: 0 } },
+        { ...row, lifecycleStatus: 'attention' },
+      ],
+    });
+    await world.sweep();
+    expect(lastJson(world.stdout)).toMatchObject({ candidates: 0, scanned: 0, skippedNoDrift: 0 });
+    expect(world.read).not.toHaveBeenCalled();
+    expect(world.requests).toHaveLength(0);
+  });
+
+  it('leaves a stale eBay readback unconfirmed and never repeats the write', async () => {
+    const world = await priceSweepWorld();
+    world.read.mockResolvedValue(workspace().ebayDetail!);
+    await world.sweep();
+    expect(lastJson(world.stdout)).toMatchObject({
+      aligned: 1, results: [{ sku: SKU, status: 'dispatched-unresolved', resolution: null }],
+    });
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('keeps an accepted price pending when the verification read loses its binding', async () => {
+    const world = await priceSweepWorld();
+    const other = workspace({ ebayPrice: '44.00' }).ebayDetail!;
+    world.read.mockResolvedValueOnce(workspace().ebayDetail!).mockResolvedValueOnce({
+      ...other, identity: { ...other.identity, listingId: '147502608419' },
+    });
+    await world.sweep();
+    expect(lastJson(world.stdout)).toMatchObject({
+      aligned: 1, failed: 0, results: [{
+        status: 'dispatched-unresolved', providerDispatchReported: true, field: 'price',
+        resolution: null, reconciliationRunId: null,
+      }],
+    });
+    const store = openMigrationStoreReadOnly({
+      databasePath: world.migrationDatabasePath, expectedScope: MIGRATION_SCOPE,
+    });
+    try {
+      expect(store.getCounts()).toMatchObject({
+        intent_attempts: 1, target_effect_observations: 0, attempt_resolutions: 0,
+      });
+      expect(store.verifyAuditChain()).toMatchObject({ valid: true });
+    } finally {
+      store.close();
+    }
+    expect(world.requests).toHaveLength(1);
+  });
+});
 
 describe('price/inventory alignment operator CLI (inventory model)', () => {
   it('dispatches one approved price alignment end to end with durable state', async () => {

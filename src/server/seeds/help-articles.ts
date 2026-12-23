@@ -23,6 +23,16 @@ interface HelpArticle {
 
 const articles: HelpArticle[] = [
   {
+    question: 'How do I update eBay after changing prices in Lightspeed?',
+    category: 'eBay',
+    sort_order: 43,
+    answer: `1. Wait until Shopify shows the new prices. ProductPipeline reads prices from Shopify.
+2. Open Home or Listings in ProductPipeline and select Resync eBay prices once. The check covers all eligible linked listings, even when you have a search or filter open. Any difference, including a manual change in Seller Hub, can be overwritten.
+3. Review the result. Updated means eBay confirmed the price. If there are listings left to check, run the button again after a minute. For failed or unconfirmed updates, check the affected SKUs in Seller Hub first.
+
+The check skips held items, missing or ambiguous links and products without stock. It does not publish, relist or update stock. On older eBay listings, a price drop can lower a conflicting automatic Best Offer threshold under the usual price sync rules.`,
+  },
+  {
     question: 'Why does a live eBay listing need a SKU check after a price change?',
     category: 'eBay',
     sort_order: 42,

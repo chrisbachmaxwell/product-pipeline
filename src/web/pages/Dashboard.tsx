@@ -14,6 +14,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useAuthoritativeListings } from '../hooks/useAuthoritativeListings';
 import { useActivity, useEbayQuota, useOperationalMonitoring } from '../hooks/useApi';
+import { usePriceResync } from '../hooks/usePriceResync';
 import { formatVerifiedAt, isLiveCatalogResponse } from '../operator-ui';
 
 const EVENT_EMOJI: Record<string, string> = {
@@ -58,6 +59,7 @@ const CountCard: React.FC<{
  */
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
+  const prices = usePriceResync();
   const listings = useAuthoritativeListings({ limit: 1, offset: 0 });
   const monitoring = useOperationalMonitoring();
   const activity = useActivity();
@@ -82,8 +84,8 @@ const Dashboard: React.FC = () => {
     : null;
 
   let heroTone: 'success' | 'warning' | 'critical' = 'success';
-  let heroHeading = 'Everything is synced';
-  let heroBody = 'Your eBay listings match Shopify.';
+  let heroHeading = 'No listings need review';
+  let heroBody = 'The latest catalog check found no listing issues.';
   if (stale) {
     heroTone = 'warning';
     heroHeading = 'Showing last known eBay state';
@@ -95,7 +97,7 @@ const Dashboard: React.FC = () => {
   } else if ((attention ?? 0) > 0) {
     heroTone = 'critical';
     heroHeading = attention === 1 ? '1 listing needs your review' : `${attention} listings need your review`;
-    heroBody = 'Everything else is synced.';
+    heroBody = 'Open Review to see what needs attention.';
   } else if ((unknown ?? 0) > 0) {
     heroTone = 'warning';
     heroHeading = 'Refreshing eBay status…';
@@ -111,8 +113,9 @@ const Dashboard: React.FC = () => {
     : null;
 
   return (
-    <Page title="Home" fullWidth>
+    <Page title="Home" fullWidth primaryAction={prices.action}>
       <BlockStack gap="400">
+        {prices.banner}
         {quotaData?.warning && quotaPercent !== null && (
           <Banner
             tone={quotaData.usedFraction != null && quotaData.usedFraction >= 0.85
@@ -137,7 +140,7 @@ const Dashboard: React.FC = () => {
                   <Badge
                     tone={heroTone === 'success' ? 'success' : heroTone === 'warning' ? 'attention' : 'critical'}
                   >
-                    {heroTone === 'success' ? 'Synced' : heroTone === 'warning' ? 'Checking' : 'Review'}
+                    {heroTone === 'success' ? 'Checked' : heroTone === 'warning' ? 'Checking' : 'Review'}
                   </Badge>
                   <Text as="h2" variant="headingLg">{heroHeading}</Text>
                 </InlineStack>

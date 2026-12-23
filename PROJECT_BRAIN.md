@@ -572,6 +572,10 @@ This board is the coordinator-facing work queue. The user directs an agent to ex
 
 Catalog reads and available-stock updates are the first migration responsibilities. The initial deliverable is a Sandbox comparison command and a quantity preview. Sandbox read parity, one-action stock dispatch and production promotion are open. Track the remaining listing, pricing and notification milestones in the [API migration plan](docs/EBAY_API_MIGRATION.md).
 
+### 2026-12-23 — Operator price sync
+
+The operator requested an immediate price check after Lightspeed edits. Home and Listings can request one bounded pass through the existing price writer. Price ownership and the inventory and order responsibilities are unchanged.
+
 ## 15. Brain Index — Task Router (read this, not everything)
 
 Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–2 and 12, the latest dated handoff in §16, the newest entries under `PROJECT.md` → Recent Changes, and `git log --oneline -20`). After that, read ONLY what your task needs:
@@ -585,6 +589,7 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 | Listing create / end / relist | `docs/LISTING_LIFECYCLE_DISPATCH.md` | `src/listing-lifecycle-admin/` |
 | Reusable eBay Sandbox listing canary | `docs/SANDBOX_LISTING_CANARY.md` | `src/sandbox-listing-canary-admin/` |
 | Price / inventory sync takeover | `docs/PRICE_INVENTORY_DISPATCH.md` | `src/price-inventory-admin/` |
+| Resync eBay prices | [Operator steps](docs/PRICE_INVENTORY_DISPATCH.md#resync-ebay-prices) | `src/server/price-resync.ts`, `src/server/inventory-sweep-trigger.ts`, `src/web/hooks/usePriceResync.tsx` |
 | Orders (poll, shadow parity, import, cutover) | `docs/ORDER_IMPORT.md` — ABSOLUTE: never import historical orders (L11) | `src/order-import-admin/` |
 | Migration-state store / schema / ceremonies | `docs/MIGRATION_STATE.md`, `docs/MIGRATION_ADMIN.md` | `src/migration-store/`, `src/migration-admin/` |
 | Draft editor UI / workspace / drafts | `docs/LISTING_CONTROL_MODEL.md` (incl. "Editor picker metadata"), `docs/LISTING_CONTROL_ADMIN.md` | `src/web/`, `src/server/listing-draft-service.ts`, `src/server/routes/shadow-api.ts` |
@@ -607,6 +612,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 <a id="current-handoff"></a>
 
 ## 16. State of the System
+
+### 2026-12-23 manual price checks
+
+The operator action requests the configured price sweep without the normal webhook delay. It requires an exact store session and shares the automatic price queue. The price sweep tests simulate a fresh Shopify capture and a matching eBay read after a write, including stale or failed readback. No live sync was requested during development. Verify the next operator-initiated run against Seller Hub after the edited price reaches Shopify.
 
 ### 2026-12-21 SKU changes after repricing
 
@@ -928,3 +937,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L152 (2026-12-18, Best Offer on new listings).** eBay uses `listingPolicies.bestOfferTerms.bestOfferEnabled` on the Inventory API offer. Schema v3 binds this value in the create approval. Reproduce both v2 digests for older attempts, including the price-based version with no saved fulfillment policy. Only v3 can create a new offer.
 
 - **L153 (2026-12-21, slash variants).** Compare both omitted slashes and slashes replaced by dashes when checking for potential duplicates. An old exact inventory item or ended offer must not hide a live listing with a similar label. Keep exact active matches unchanged. Never use the comparison as a substitute for exact SKU identity in stock, price or order operations.
+
+- **L154 (2026-12-23, price verification).** The listing editor caches eBay details for ten minutes. Reusing that reader for both planning and immediate reconciliation can show the old price after eBay accepted a change. Start a price sweep with a new catalog, read the exact eBay target again without the editor cache and count only confirmed changes as updated. Decimal formatting may differ. Currency and item identity must match.

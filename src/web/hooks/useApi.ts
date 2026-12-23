@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
  * shadow server answers with 404/423. Only what the live pages call remains.
  */
 
-const SESSION_HELP = 'Shopify could not verify your session. Reopen ProductPipeline from Shopify Admin, then try again.';
+export const SESSION_HELP = 'Shopify could not verify your session. Reopen ProductPipeline from Shopify Admin, then try again.';
 
 async function refreshedToken(): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;

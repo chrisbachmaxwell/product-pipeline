@@ -408,10 +408,15 @@ export type AlignmentComparison = Readonly<{
 export function compareAlignedState(input: {
   manifest: AlignmentManifest;
   freshBasis: ListingDraftBasis;
+  /** Price sweep readback accepts the same decimal formatting as planning. */
+  normalizePrice?: boolean;
 }): AlignmentComparison {
   const observedValue = input.freshBasis.observed[input.manifest.field] ?? null;
+  const matched = input.normalizePrice && input.manifest.field === 'price'
+    ? isSameAlignedValue('price', observedValue, input.manifest.after)
+    : observedValue === input.manifest.after;
   return Object.freeze({
-    effect: observedValue === input.manifest.after
+    effect: matched
       ? 'effect_observed' as const
       : 'effect_absent' as const,
     observedValue,

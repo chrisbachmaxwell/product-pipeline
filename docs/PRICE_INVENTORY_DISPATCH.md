@@ -15,6 +15,16 @@ separate operator decision executed through the ceremony below, and no
 dispatch is possible at all until the ownership transfer ceremony has been
 completed for the specific responsibility (`price` or `inventory`).
 
+## Resync eBay prices
+
+1. After editing in Lightspeed, check that Shopify shows the intended price and that the Shopify SKU still matches the eBay custom label.
+2. In ProductPipeline, select **Resync eBay prices** on **Home** or **Listings**. One click authorizes a store-wide price check across eligible linked listings, regardless of the current filter. Shopify wins any price difference, including a price changed manually in Seller Hub.
+3. You can leave the page while the check runs. Return to either page for the most recent manual result on this server. **Updated** counts only prices verified on eBay. Check failed or unconfirmed SKUs in Seller Hub. If listings remain after the limit, start another pass at least one minute after the last request.
+
+The check covers active, stocked Shopify products with one exact live eBay match. It skips holds, requires fixed-price USD listings and leaves quantities and shipping policies alone. The existing Best Offer threshold rule below still applies to price drops.
+
+The exact-store Shopify session sends only `{ "resyncPrices": true }` to `POST /api/listing-publish`. Status comes from `GET /api/listing-price-sync`. With no valid `PRICE_SWEEP_ARGV` for the compiled `align-sweep --field price --confirm-sweep` command, the action is disabled. The browser cannot supply targets, prices, CLI flags or limits. Only the existing CLI can dispatch after ownership, scope and per-target checks. It counts rejected attempts toward the configured action limit (default 10, maximum 50). A manual pass waits for an active price run and takes a new snapshot. Repeated clicks share one run. A missing result is unconfirmed and the button never automatically replays the request.
+
 ## Relisting after stock returns
 
 For a canceled eBay sale, verify the cancellation in Seller Hub and confirm that Shopify has returned the unit to available stock. Open **Listings**, search the SKU, choose **Relist**, and check the previous eBay listing, Shopify price and available quantity. Select **Relist on eBay** and then **Confirm relist** only if the item should be for sale again. An intentional end can look exactly like a cancellation.
