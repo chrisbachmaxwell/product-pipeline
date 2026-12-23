@@ -458,11 +458,7 @@ describe('stocked listings operator UI', () => {
     }
   });
 
-  it('keeps desktop table and mobile card paths; publish-all is the only mutation', () => {
-    // Until 2026-09-18 this page was read-only. The operator then asked for
-    // a Publish-All button; its ONLY mutation is the one exact
-    // /listing-publish-all route (whose handler starts the armed ceremony
-    // runner). Any other mutation surface here remains a violation.
+  it('keeps the desktop and mobile listings paths and limits Home and Listings to approved actions', () => {
     const listingsSource = readFileSync(
       fileURLToPath(new URL('./pages/Listings.tsx', import.meta.url)),
       'utf8',
@@ -473,10 +469,21 @@ describe('stocked listings operator UI', () => {
     expect(listingsSource).toContain('row.ebay.inventoryItemCount === 0');
     expect(listingsSource).toContain('row.ebay.offerCount === 0');
     expect(listingsSource).toContain('row.ebay.unpublishedArtifactCount === 0');
-    const posts = [...listingsSource.matchAll(/apiClient\.post[^(]*\(\s*'([^']+)'/g)]
+    const home = readFileSync(fileURLToPath(new URL('./pages/Dashboard.tsx', import.meta.url)), 'utf8');
+    const priceSync = readFileSync(fileURLToPath(new URL('./hooks/usePriceResync.tsx', import.meta.url)), 'utf8');
+    const posts = (source: string) => [...source.matchAll(/apiClient\.post[^(]*\(\s*'([^']+)'/g)]
       .map((match) => match[1]);
-    expect(posts).toEqual(['/listing-publish-all']);
-    expect(listingsSource).not.toMatch(/\buseMutation\b|\bfetch\s*\(/);
+    expect(posts(listingsSource)).toEqual(['/listing-publish-all']);
+    expect(posts(home)).toEqual([]);
+    for (const page of [home, listingsSource]) {
+      expect(page).toContain('usePriceResync()');
+      expect(page).toContain('prices.action');
+      expect(page).toContain('prices.banner');
+      expect(page).not.toMatch(/\buseMutation\b|\bfetch\s*\(|apiClient\.(put|delete)/);
+    }
+    expect(posts(priceSync)).toEqual(['/listing-publish']);
+    expect(priceSync).toContain("'/listing-publish', { resyncPrices: true }, { retrySession: false }");
+    expect(priceSync).not.toMatch(/\bfetch\s*\(|apiClient\.(put|delete)/);
     expect(listingsSource).not.toMatch(/>\s*Refresh\s*</);
   });
 

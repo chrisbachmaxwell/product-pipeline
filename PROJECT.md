@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-21. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-23. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-23: Resync eBay prices from Shopify
+
+Home and Listings now offer **Resync eBay prices**. A signed-in operator can check linked active listings as soon as Lightspeed changes reach Shopify. The action shares the existing price queue and respects the configured limit, including rejected updates. It reports confirmed changes, matching prices, failures, unconfirmed changes and listings still to check. Price sweeps now capture a fresh catalog and verify the result directly against the same eBay listing. Inventory, publishing and order operations are unchanged. See the [operator steps](docs/PRICE_INVENTORY_DISPATCH.md#resync-ebay-prices).
 
 ### 2026-12-21: Keep SKU mismatches out of Ready to list
 

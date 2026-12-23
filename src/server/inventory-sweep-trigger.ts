@@ -27,6 +27,8 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { info, warn } from '../utils/logger.js';
+import type { PriceResyncReport } from '../shared/price-resync.js';
+import { createPriceResync, isArmedPriceSweep, priceReport } from './price-resync.js';
 
 /**
  * Where the last full-sweep completion is recorded. On the volume so it
@@ -204,7 +206,8 @@ export function configuredFullSweepIntervalMs(
   return Math.round(hours * 3_600_000);
 }
 
-export type SweepRunner = () => Promise<{ ok: boolean; summary: string }>;
+type SweepResult = { ok: boolean; summary: string; report?: PriceResyncReport };
+export type SweepRunner = () => Promise<SweepResult>;
 
 /**
  * Spawns the operator's command. Never imports writer code into this process.
@@ -286,7 +289,7 @@ export function createConfiguredRunner(argv: readonly string[]): SweepRunner {
       (error, stdout, stderr) => {
         const summary = summarizeSweepStdout(stdout);
         if (summary !== null) {
-          resolve({ ok: true, summary });
+          resolve({ ok: true, summary, report: priceReport(stdout) });
           return;
         }
         // No summary: the process did not complete a sweep. Say WHY.
@@ -317,6 +320,8 @@ export function createConfiguredRunner(argv: readonly string[]): SweepRunner {
 export function createInventorySweepTrigger(dependencies: Readonly<{
   runSweep?: SweepRunner | null;
   runFullSweep?: SweepRunner | null;
+  /** Enabled only for the validated price command, never for stock. */
+  manualPriceSync?: boolean;
   debounceMs?: number;
   /** null disables the confirmation sweep entirely (e.g. the price trigger,
    * whose sweeps read every listing and whose debounce already outwaits the
@@ -366,8 +371,24 @@ export function createInventorySweepTrigger(dependencies: Readonly<{
   let lastFastStartedMs = Number.NEGATIVE_INFINITY;
   let pendingFast = false;
   let pendingFull = false;
-  let scheduled = false;
+  let scheduled: { expired: boolean } | null = null;
+  let pendingManual: ((result: SweepResult) => void) | null = null;
   let followUpBudget = 0;
+
+  // A click joins the same queue as webhooks and the backstop. If one
+  // is already reading, wait for a NEW capture after the operator's click.
+  const priceResync = createPriceResync(dependencies.manualPriceSync && runFullSweep
+    ? () => new Promise<SweepResult>(resolve => {
+      pendingManual = resolve;
+      pendingFull = true;
+      if (!running) void drain();
+    })
+    : null, now);
+
+  async function attemptSweep(run: SweepRunner): Promise<SweepResult> {
+    try { return await run(); }
+    catch { return { ok: false, summary: 'alignment run failed' }; }
+  }
 
   // One lock for both kinds. A full sweep and a webhook sweep must never run
   // at once: they would read the same listings and could both dispatch for the
@@ -377,6 +398,12 @@ export function createInventorySweepTrigger(dependencies: Readonly<{
     try {
       while (pendingFull || pendingFast) {
         const full = pendingFull;
+        const manual = pendingManual;
+        pendingManual = null;
+        // Hold the older webhook timer while this manual pass is reading.
+        // A new edit during this run sets pendingFast independently.
+        const priorTimer = manual ? scheduled : null;
+        if (manual) scheduled = null;
         pendingFull = false;
         pendingFast = false;
         const run = full ? runFullSweep : runSweep;
@@ -384,18 +411,27 @@ export function createInventorySweepTrigger(dependencies: Readonly<{
         if (!full) lastFastStartedMs = now();
         // Retry ONLY a run that produced no summary, i.e. one that never
         // completed a sweep. A completed run is never repeated.
-        let result = await run();
-        for (let attempt = 2; !result.ok && attempt <= RUN_MAX_ATTEMPTS; attempt += 1) {
+        let result = await attemptSweep(run);
+        // Never replay an operator click with an uncertain outcome.
+        for (let attempt = 2; !manual && !result.ok && attempt <= RUN_MAX_ATTEMPTS; attempt += 1) {
           // Carry the reason. Logging the retry without it made the sweep's
           // own denial code -- the whole point of capturing stderr --
           // invisible, so a failing run still could not be diagnosed.
           warn(`INVENTORY_ALIGNMENT_RETRY_${attempt}: ${result.summary}`);
           await delay(RUN_RETRY_BASE_MS * (attempt - 1));
-          result = await run();
+          result = await attemptSweep(run);
+        }
+        if (manual) {
+          manual(result);
+          const report = result.report;
+          if (priorTimer && !pendingFast && (!result.ok || !report || report.remaining || report.failed || report.unconfirmed)) {
+            if (priorTimer.expired) pendingFast = true;
+            else scheduled = priorTimer;
+          }
         }
         if (result.ok) {
           info(`[${logLabel}${full ? ' full' : ''}] ${result.summary}`);
-          if (full) {
+          if (full && !manual) {
             try {
               writeDueState(now());
             } catch {
@@ -426,13 +462,16 @@ export function createInventorySweepTrigger(dependencies: Readonly<{
       return true;
     }
     if (scheduled) return true;
-    scheduled = true;
+    const ticket = { expired: false };
+    scheduled = ticket;
     const sinceLast = now() - lastFastStartedMs;
     const delayMs = Math.max(debounceMs, minFastIntervalMs - sinceLast);
     setTimer(() => {
-      scheduled = false;
+      ticket.expired = true;
+      if (scheduled !== ticket) return;
+      scheduled = null;
       pendingFast = true;
-      void drain();
+      if (!running) void drain();
     }, delayMs);
     return true;
   }
@@ -470,6 +509,7 @@ export function createInventorySweepTrigger(dependencies: Readonly<{
      */
     startFullSweepSchedule,
     fullSweepDue,
+    priceResync,
   };
 }
 
@@ -507,28 +547,25 @@ function configuredPriceBackstopIntervalMs(env: NodeJS.ProcessEnv = process.env)
 /**
  * The price alignment trigger. Same machinery, different economics: a price
  * sweep has no belief cache, so every run reads every active listing (~117
- * eBay calls). Webhook-driven runs are therefore debounced a full minute
+ * eBay calls). Webhook-driven runs are therefore debounced five minutes
  * (which also outwaits the Shopify read-consistency window that bit the
  * quantity path -- no confirmation sweep needed) and spaced at least two
  * hours apart; a burst of product edits coalesces into one run at the
  * boundary. The 24h backstop catches eBay-side price edits the same way the
- * inventory full sweep catches eBay-side stock changes. Worst case ~13 runs
- * / ~1,500 reads a day; typical days are 1-3 runs.
+ * inventory full sweep catches eBay-side stock changes. Operator clicks
+ * share the same lock but can request an earlier full price check.
  *
  * Exists because Marketplace Connect's price sync is now recorded OFF
  * (2026-09-08 correction): from that moment ProductPipeline is the only
  * price writer, and without this trigger there would be NO live price
  * writer at all.
  */
+const priceArgv = configuredPriceSweepArgv();
+const runPriceSweep = priceArgv === null ? null : createConfiguredRunner(priceArgv);
 export const priceSweepTrigger = createInventorySweepTrigger({
-  runSweep: (() => {
-    const argv = configuredPriceSweepArgv();
-    return argv === null ? null : createConfiguredRunner(argv);
-  })(),
-  runFullSweep: (() => {
-    const argv = configuredPriceSweepArgv();
-    return argv === null ? null : createConfiguredRunner(argv);
-  })(),
+  runSweep: runPriceSweep,
+  runFullSweep: runPriceSweep,
+  manualPriceSync: isArmedPriceSweep(priceArgv),
   // Five minutes, not one: a product edit also fires the INVENTORY burst
   // (webhook sweep + 45s confirmation), and every sweep runs its own full
   // Shopify capture. Concurrent captures are what actually throttle --

@@ -9,6 +9,7 @@ import { apiClient } from '../../web/hooks/useApi.js';
 import { createApiKeyAuth, type ApiPrincipal } from '../middleware/auth.js';
 import { listingDraftJsonParser, listingDraftJsonErrorHandler } from './listing-drafts.js';
 import { createListingPublishRouter } from './listing-publish.js';
+import { createPriceResync } from '../price-resync.js';
 
 const CATALOG_ID = 'shopify-variant:gid://shopify/ProductVariant/55484011184419';
 const REVISION = `sha256:${'b'.repeat(64)}`;
@@ -67,6 +68,8 @@ function principal(kind: ApiPrincipal['kind']): ApiPrincipal {
 
 function harness(options: {
   kind: ApiPrincipal['kind'];
+  priceResync?: ReturnType<typeof createPriceResync>;
+  account?: Partial<ApiPrincipal>;
   armed?: boolean;
   preflightJson?: Record<string, unknown> | null;
   dispatchJson?: Record<string, unknown> | null;
@@ -85,7 +88,7 @@ function harness(options: {
   const sleeps: number[] = [];
   const app = express();
   app.use((req, _res, next) => {
-    (req as Request & { apiPrincipal?: ApiPrincipal }).apiPrincipal = principal(options.kind);
+    (req as Request & { apiPrincipal?: ApiPrincipal }).apiPrincipal = { ...principal(options.kind), ...options.account };
     next();
   });
   app.use('/api', writerQuarantineMiddleware);
@@ -93,6 +96,7 @@ function harness(options: {
   app.post('/api/listing-recovery', listingDraftJsonParser);
   app.use(listingDraftJsonErrorHandler);
   app.use(createListingPublishRouter({
+    priceResync: options.priceResync,
     preflightArgv: options.armed === false ? null : PREFLIGHT,
     dispatchArgv: options.armed === false ? null : DISPATCH,
     reconcileArgv: options.armed === false ? null : RECONCILE,
@@ -116,6 +120,62 @@ function harness(options: {
 }
 
 const validBody = { catalogId: CATALOG_ID, sku: '2882A001-U002', revisionDigest: REVISION };
+
+describe('price resync in the embedded app', () => {
+  const request = { resyncPrices: true };
+  const route = '/api/listing-publish';
+  const status = '/api/listing-price-sync';
+
+  it('queues only a price check, returns a bounded report and never calls listing creation', async () => {
+    const report = {
+      checked: 3, updated: 1, unchanged: 2, failed: 0, remaining: 0, unconfirmed: 0,
+      updatedSkus: ['CAM-1'], unconfirmedSkus: [], failedSkus: [],
+    };
+    const run = vi.fn(async () => ({ ok: true, summary: 'private', report }));
+    const h = harness({ kind: 'shopify_session', armed: false, priceResync: createPriceResync(run) });
+    const base = await listen(h.app);
+    expect(await (await fetch(base + status)).json()).toEqual({ state: 'idle' });
+    expect(run).not.toHaveBeenCalled();
+    expect(await post(h.app, route, request)).toMatchObject({ status: 202, body: { state: 'running' } });
+    const result = await fetch(base + status);
+    expect(result.headers.get('cache-control')).toBe('no-store');
+    expect(await result.json()).toEqual({
+      state: 'finished', startedAtUtc: expect.any(String), completedAtUtc: expect.any(String), report,
+    });
+    expect((await post(h.app, route, request)).status).toBe(429);
+    expect(run).toHaveBeenCalledOnce();
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('requires the exact Shopify operator and store for start and status', async () => {
+    const run = vi.fn();
+    for (const account of [
+      { kind: 'operator_api_key' as const }, { kind: 'test_mode' as const }, { subject: null },
+      { shopifyStoreDomain: 'other.myshopify.com' }, { actorId: 'shopify-user:999' },
+    ]) {
+      const h = harness({ kind: 'shopify_session', account, priceResync: createPriceResync(run) });
+      expect((await fetch((await listen(h.app)) + status)).status).toBe(403);
+      expect((await post(h.app, route, request)).status).toBe(403);
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on mixed payloads, unarmed prices and other write routes', async () => {
+    const run = vi.fn();
+    const h = harness({ kind: 'shopify_session', priceResync: createPriceResync(run) });
+    for (const body of [
+      { resyncPrices: false }, { resyncPrices: 'true' }, { ...request, ...validBody },
+      { ...request, restockOffer: {} }, { ...request, argv: ['--field', 'quantity'] },
+    ]) expect((await post(h.app, route, body)).status).toBe(400);
+    for (const path of [status, route + '?field=price', route + '/']) {
+      expect((await post(h.app, path, request)).status).toBe(423);
+    }
+    const disabled = harness({ kind: 'shopify_session', priceResync: createPriceResync(null) });
+    expect((await post(disabled.app, route, request)).status).toBe(409);
+    expect(h.calls.concat(disabled.calls)).toHaveLength(0);
+    expect(run).not.toHaveBeenCalled();
+  });
+});
 
 describe('listing publish route', () => {
   it('mounts the strict JSON parser on the live recovery route before the router', () => {

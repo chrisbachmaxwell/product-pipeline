@@ -39,9 +39,15 @@ import {
   deriveListingDraftBasis,
   type ListingDraftBasis,
 } from '../server/listing-draft-service.js';
-import { readListingWorkspace } from '../server/listing-workspace-reader.js';
+import { createListingWorkspaceReader, readListingWorkspace } from '../server/listing-workspace-reader.js';
 import type { ListingWorkspaceDto } from '../server/listing-workspace-reader.js';
-import { captureLiveListingCatalog, getLiveListingCatalogSnapshot } from '../server/live-listing-catalog-source.js';
+import { createEnrichedListingDetailReader } from '../server/enriched-listing-detail.js';
+import {
+  captureLiveListingCatalog,
+  createLiveListingCatalogCache,
+  getLiveListingCatalogSnapshot,
+  getRuntimeEbayReadToken,
+} from '../server/live-listing-catalog-source.js';
 import {
   MAX_LIVE_LISTING_SNAPSHOT_AGE_MS,
   type LiveListingCatalogSnapshot,
@@ -247,6 +253,46 @@ function exactField(value: string): AlignmentField {
   return value as AlignmentField;
 }
 
+// The active catalog also includes sold-out and archived rows so the
+// quantity sweep can end them. Those rows and explicit holds are ineligible
+// for price changes. The catalog already separates ambiguous stocked SKUs.
+function eligibleForPriceSweep(row: LiveListingCatalogRow): boolean {
+  return row.shopify?.productStatus === 'ACTIVE' && (row.shopify.available ?? 0) > 0
+    && !row.heldFromEbay && !hasEbayHoldTag(row.shopify.productTags);
+}
+
+function createPriceSweep(dependencies: PriceInventoryAdminDependencies) {
+  // Start each run with an empty, memory-only catalog. The dashboard can
+  // fall back to a disk snapshot on capture failure; a price run cannot.
+  const getSnapshot = createLiveListingCatalogCache(dependencies.getSnapshot ?? captureLiveListingCatalog);
+  const read = dependencies.readWorkspace ?? createListingWorkspaceReader({
+    getSnapshot,
+    getSnapshotStatus: getSnapshot.status,
+    getEbayAccessToken: getRuntimeEbayReadToken,
+    // The editor caches detail for ten minutes. Reconciliation must see
+    // eBay's response after the change, even milliseconds after planning.
+    readEbayDetail: createEnrichedListingDetailReader(),
+  });
+  return {
+    getSnapshot,
+    attempts: 0,
+    async readWorkspace(catalogId: string) {
+      const workspace = await read(catalogId);
+      // The catalog may have refreshed during a long sweep.
+      if (!eligibleForPriceSweep(workspace.catalog)) deny('REALIGN_EXACT_TARGET_MISMATCH');
+      // An exact SKU can still belong to an auction or a listing that
+      // just ended. Only compare positive, fixed-price USD amounts.
+      const actual = workspace.ebayDetail?.actual;
+      if (!actual?.lifecycle.active
+        || !['FixedPriceItem', 'StoresFixedPrice', 'FIXED_PRICE'].includes(actual.lifecycle.format ?? '')
+        || actual.commerce.price?.currency !== 'USD'
+        || !(Number(actual.commerce.price.value) > 0)
+        || workspace.catalog.shopify?.price.currency !== 'USD') deny('REALIGN_PRICE_UNVERIFIED');
+      return workspace;
+    },
+  };
+}
+
 function createMonotonicClock(now: () => Date): () => string {
   let lastMs = 0;
   return () => {
@@ -366,6 +412,7 @@ async function runReconciliation(input: {
   jobId: string;
   attemptId: string;
   readWorkspace: (catalogId: string) => Promise<ListingWorkspaceDto>;
+  priceSweep?: boolean;
   catalogId: string;
   clock: () => string;
   uuid: () => string;
@@ -386,13 +433,13 @@ async function runReconciliation(input: {
    * listing no longer satisfies the active-listing basis it derives.
    */
   expectEnded?: boolean;
-}): Promise<{ effect: string; resolution: string | null; runId: string }> {
+}): Promise<{ effect: string | null; resolution: string | null; runId: string | null }> {
   const responsibility = FIELD_RESPONSIBILITY[input.field];
   const startedAtUtc = input.clock();
-  const freshDto = await input.readWorkspace(input.catalogId);
   let comparison: AlignmentComparison;
   let freshEbayDigest: MigrationDigest;
   if (input.expectEnded === true) {
+    const freshDto = await input.readWorkspace(input.catalogId);
     const lifecycle = freshDto.ebayDetail?.actual.lifecycle;
     const ended = lifecycle !== undefined && lifecycle.active === false;
     comparison = Object.freeze({
@@ -406,10 +453,23 @@ async function runReconciliation(input: {
       lifecycleActive: lifecycle?.active ?? null,
     });
   } else {
-    const freshBasis = deriveListingDraftBasis(freshDto);
+    let freshBasis: ListingDraftBasis;
+    try {
+      freshBasis = deriveListingDraftBasis(await input.readWorkspace(input.catalogId));
+      if (input.priceSweep
+        && sha256Digest(freshBasis.identity) !== sha256Digest(input.derived.manifest.identity)) {
+        deny('REALIGN_EXACT_TARGET_MISMATCH');
+      }
+    } catch (error) {
+      if (!input.priceSweep || input.resolveAbsent) throw error;
+      // eBay already accepted this update. Keep its job pending, count it
+      // against the cap and never fabricate an observation for a failed read.
+      return { effect: null, resolution: null, runId: null };
+    }
     comparison = compareAlignedState({
       manifest: input.derived.manifest,
       freshBasis,
+      normalizePrice: input.priceSweep,
     });
     freshEbayDigest = freshBasis.ebayDigest;
   }
@@ -525,6 +585,7 @@ export function buildPriceInventoryAdminProgram(
     target: Awaited<ReturnType<typeof deriveExactTarget>>;
     catalogId: string;
     clock: () => string;
+    priceSweep?: ReturnType<typeof createPriceSweep> | null;
     /** Sell-out policy: end a Trading listing when the aligned quantity is 0. */
     endAtZero?: boolean;
   }): Promise<Record<string, unknown>> {
@@ -667,6 +728,8 @@ export function buildPriceInventoryAdminProgram(
     let dispatchFailureCode: string | null = null;
     const identity = target.basis.identity;
     const after = target.derived.manifest.after;
+    // A rejection or a failed readback still consumes an action.
+    if (input.priceSweep) input.priceSweep.attempts += 1;
     try {
       if (identity.managementModel === 'inventory_api') {
         const adapter = createAdapter();
@@ -748,7 +811,8 @@ export function buildPriceInventoryAdminProgram(
       targetIdentityKey,
       jobId,
       attemptId,
-      readWorkspace,
+      readWorkspace: input.priceSweep?.readWorkspace ?? readWorkspace,
+      priceSweep: Boolean(input.priceSweep),
       catalogId: input.catalogId,
       clock,
       uuid,
@@ -1421,7 +1485,8 @@ export function buildPriceInventoryAdminProgram(
             }));
             return;
           }
-          const snapshot = await getSnapshot();
+          const prices = field === 'price' ? createPriceSweep(dependencies) : null;
+          const snapshot = await (prices?.getSnapshot ?? getSnapshot)();
           const active = (snapshot.rows ?? []).filter((row) =>
             row.lifecycleStatus === 'active'
             && row.ebay.listingId !== null
@@ -1442,7 +1507,7 @@ export function buildPriceInventoryAdminProgram(
               if (belief.listingId !== row.ebay.listingId) return true; // relisted
               return belief.quantity !== (row.shopify?.available ?? null);
             })
-            : active;
+            : prices ? active.filter(eligibleForPriceSweep) : active;
 
           const results: Array<Record<string, unknown>> = [];
           let scanned = 0;
@@ -1451,7 +1516,7 @@ export function buildPriceInventoryAdminProgram(
           let failed = 0;
 
           for (const row of candidates) {
-            if (aligned >= cap) break;
+            if ((prices?.attempts ?? aligned) >= cap) break;
             scanned += 1;
             const targetOptions = {
               catalogId: row.id,
@@ -1462,7 +1527,7 @@ export function buildPriceInventoryAdminProgram(
             };
             let target: Awaited<ReturnType<typeof deriveExactTarget>>;
             try {
-              target = await deriveExactTarget(readWorkspace, targetOptions);
+              target = await deriveExactTarget(prices?.readWorkspace ?? readWorkspace, targetOptions);
             } catch (error) {
               // PLAN_NO_DRIFT is the overwhelmingly common case and is not a
               // failure: delta-only means an aligned listing is simply skipped.
@@ -1489,6 +1554,7 @@ export function buildPriceInventoryAdminProgram(
             try {
               const result = await dispatchOneAlignment({
                 store, target, catalogId: row.id, clock,
+                priceSweep: prices,
                 endAtZero: options.endAtZero === true,
               });
               // A provider-accepted END is remembered so a restock can
@@ -1642,7 +1708,7 @@ export function buildPriceInventoryAdminProgram(
             failed,
             cap,
             relisted,
-            externalCommerceWritesAttempted: aligned + relistWrites,
+            externalCommerceWritesAttempted: prices?.attempts ?? (aligned + relistWrites),
             results,
           }));
           if (failed > 0) io.setExitCode(1);

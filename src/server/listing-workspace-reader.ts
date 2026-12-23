@@ -361,6 +361,12 @@ const runtimeEbayDetailReader = createEnrichedListingDetailReader();
 const DETAIL_CACHE_TTL_MS = 600_000;
 const DETAIL_CACHE_MAX_ENTRIES = 500;
 const detailCache = new Map<string, { at: number; value: Awaited<ReturnType<typeof runtimeEbayDetailReader>> }>();
+// A manual price run can change any linked item. Drop old editor reads
+// so the next visit sees eBay's current price, even after a partial run.
+export function invalidateListingDetails(): void {
+  detailCache.clear();
+}
+
 const cachedEbayDetailReader: typeof runtimeEbayDetailReader = async (request) => {
   const { accessToken: _redacted, ...target } = request;
   const key = JSON.stringify(target);

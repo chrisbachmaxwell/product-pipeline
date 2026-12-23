@@ -122,6 +122,16 @@ registerCapability({
 });
 
 registerCapability({
+  id: 'listing-price-sync',
+  name: 'Resync eBay prices',
+  description: 'Check linked active listings against current Shopify prices and update differences on eBay.',
+  category: 'ebay',
+  examplePrompts: ['resync eBay prices', 'check price sync progress'],
+  apiEndpoints: ['POST /api/listing-publish', 'GET /api/listing-price-sync'],
+  addedAt: '2026-12-23',
+});
+
+registerCapability({
   id: 'listing-relist',
   name: 'Relist a restocked eBay offer',
   description: 'Review and confirm one previous eBay offer after stock returns to Shopify.',
