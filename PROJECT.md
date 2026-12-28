@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-23. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-28. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-28: Show the selected eBay shipping method in Shopify
+
+New imports name the buyer's shipping service on the existing Shopify shipping line. For free or fully discounted shipping, a known method appears in Additional details. Unrecognized or conflicting services retain the generic title. The existing order creation request carries the label without changing the shipping calculation, transaction or duplicate checks. Existing orders stay untouched.
 
 ### 2026-12-23: Resync eBay prices from Shopify
 

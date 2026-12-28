@@ -1085,10 +1085,14 @@ export function buildOrderImportAdminProgram(
             }],
           };
           const charge = fresh.shippingCharge;
+          const service = fresh.shippingService;
           const shippingLines = charge === null ? [] : [{
-            title: 'eBay shipping',
+            title: service ? `${service} (eBay)` : 'eBay shipping',
             priceSet: { shopMoney: { amount: charge.value, currencyCode: charge.currency } },
           }];
+          // Preserve the selected method even without a billable shipping line.
+          const serviceDetails = !charge && service
+            ? [{ key: 'eBay shipping service', value: service }] : [];
           const orderInput: Record<string, unknown> = {
             ...(shippingLines.length ? { shippingLines } : {}),
             lineItems: resolvedLines.map((line) => ({
@@ -1115,6 +1119,7 @@ export function buildOrderImportAdminProgram(
             customAttributes: [
               { key: 'eBay order', value: orderId },
               { key: 'Imported by', value: 'ProductPipeline order-import-admin' },
+              ...serviceDetails,
             ],
             sourceName: 'ebay',
             sourceIdentifier: orderId,
@@ -1146,6 +1151,7 @@ export function buildOrderImportAdminProgram(
             schemaVersion: 4,
             type: 'order_import_manifest',
             shippingLines,
+            ...(serviceDetails.length ? { serviceDetails } : {}),
             orderId,
             tag,
             ...payment,

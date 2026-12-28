@@ -350,6 +350,16 @@ This applies only to Inventory-managed listings, and only to content fields (tit
 Shipping or deploying this CLI performs no provider action. See \`docs/SANDBOX_LISTING_CANARY.md\` for the complete manifest, credential, commands, and proof boundaries.`,
   },
   {
+    question: 'Where can I see the shipping method an eBay buyer selected?',
+    category: 'eBay',
+    sort_order: 44,
+    answer: `Open the new order in Shopify. For paid shipping, look at the shipping line beside the amount. If the buyer selected FedEx 2Day, you’ll see FedEx 2Day (eBay) there. The charge reflects any shipping discount.
+
+When there is no shipping charge, look for eBay shipping service under Additional details. If Shopify only shows eBay shipping or the service is missing, check the order in eBay Seller Hub before buying a label. Expedited Shipping alone does not promise two-day delivery.
+
+Orders imported before this update keep their original shipping details. Never reimport an order to change the label.`,
+  },
+  {
     question: 'How do I verify a newly imported eBay payment?',
     category: 'eBay',
     sort_order: 4,
