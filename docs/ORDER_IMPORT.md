@@ -195,7 +195,15 @@ Steps, all fail-closed, in order:
    `sourceName: 'ebay'`, and
    `sourceIdentifier: '<orderId>'`.
    For USD orders, a positive net delivery charge becomes one Shopify
-   `shippingLines` entry titled `eBay shipping`. Use the fresh eBay order's
+   `shippingLines` entry. Its title names the selected service, for example
+   `FedEx 2Day (eBay)`. Read `fulfillmentStartInstructions[].shippingStep.shippingServiceCode`
+   and the optional `shippingCarrierCode` from the fresh eBay order. Only
+   recognized service labels enter the Shopify request and approval digest.
+   If the service is missing, unrecognized or conflicting, keep `eBay shipping`
+   and check Seller Hub. Never infer a delivery speed from the cost or dates.
+   If there is no charge, a known method appears under Additional details
+   as `eBay shipping service` without adding a shipping line.
+   For the amount, use the fresh eBay order's
    `pricingSummary.deliveryCost` plus the signed `deliveryDiscount`.
    When both are absent, sum each line's shipping cost once after discounts.
    Free or absent delivery adds no charge. Invalid amounts or currency mismatches

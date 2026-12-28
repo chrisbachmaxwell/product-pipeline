@@ -29,6 +29,7 @@ import {
   EBAY_ORDER_TOKEN_SCOPES,
 } from '../ebay-order-adapter.js';
 import { createShopifyOrderAdapter } from '../shopify-order-adapter.js';
+import { selectedShippingService } from '../shipping-service.js';
 import { buildOrderImportAdminProgram, type OrderImportAdminIo } from '../program.js';
 
 const MIGRATION_SCOPE: IntegrationScope = {
@@ -585,6 +586,84 @@ describe('order-import operator CLI', () => {
 
   const usdMoney = (value: string) => ({ value, currency: 'USD' });
   const paidLine = { lineItemId: 'first', sku: SKU, title: 'Camera', quantity: 1, lineItemCost: usdMoney('119.95') };
+
+  it.each([
+    ['FedEx2Day', 'FEDEX', 'FedEx 2Day'],
+    ['UPS2ndDay', 'UPS', 'UPS 2nd Day Air'],
+    ['2ND_DAY_AIR', 'UPS', 'UPS 2nd Day Air'],
+    ['USPSPriority', 'USPS', 'USPS Priority Mail'],
+    ['USPSGroundAdvantage', undefined, 'USPS Ground Advantage'],
+    ['ShippingMethodStandard', undefined, 'Standard Shipping'],
+    ['ExpeditedShipping', undefined, 'Expedited Shipping'],
+    ['2_DAY', undefined, '2-Day Shipping'],
+  ])('recognizes eBay service %s without inferring a speed', (shippingServiceCode, shippingCarrierCode, expected) => {
+    expect(selectedShippingService([{ shippingStep: { shippingServiceCode, shippingCarrierCode } }])).toBe(expected);
+  });
+
+  it('uses the fresh two-day selection even without shipTo and records the net charge exactly once', async () => {
+    const world = await importWithPricing({
+      fulfillmentStartInstructions: [{
+        shippingStep: { shippingCarrierCode: 'FEDEX', shippingServiceCode: 'FedEx2Day' },
+      }],
+      pricingSummary: {
+        deliveryCost: usdMoney('24.95'), deliveryDiscount: usdMoney('-5.00'), total: usdMoney('149.90'),
+      },
+    });
+    expect(world.orderCreateCalls).toHaveLength(1);
+    const input = world.orderCreateCalls[0]!;
+    expect(input.shippingLines).toEqual([{
+      title: 'FedEx 2Day (eBay)', priceSet: { shopMoney: { amount: '19.95', currencyCode: 'USD' } },
+    }]);
+    expect(input.transactions).toEqual([{
+      gateway: 'ebay', kind: 'SALE', status: 'SUCCESS',
+      amountSet: { shopMoney: { amount: '139.90', currencyCode: 'USD' } },
+    }]);
+    expect(input.shippingAddress).toBeUndefined();
+    expect(input.customAttributes).toHaveLength(2);
+    expect(input.note).toBeUndefined();
+    expect(world.lastStdout().status).toBe('imported-and-reconciled');
+    expect(world.ebayUrls).toHaveLength(2);
+    // A service change can never create a second order.
+    world.ebayOrderDetails.set(ORDER_ID, ebayOrderFixture(ORDER_ID, '2026-08-19T18:00:30.000Z'));
+    await world.run(['import', '--migration-store', world.migrationDatabasePath,
+      '--order-id', ORDER_ID, '--confirm-lightspeed']);
+    expect(world.lastStderr().code).toBe('IMPORT_ALREADY_LINKED');
+    expect(world.orderCreateCalls).toHaveLength(1);
+  });
+
+  it('keeps a fully discounted shipping method visible without adding a shipping charge', async () => {
+    const world = await importWithPricing({
+      fulfillmentStartInstructions: [{ shippingStep: {
+        shippingServiceCode: 'UPS2ndDay', shipTo: { fullName: PII_FULL_NAME },
+      } }],
+      pricingSummary: { deliveryCost: usdMoney('19.95'), deliveryDiscount: usdMoney('-19.95'), total: usdMoney('119.95') },
+    });
+    const input = world.orderCreateCalls[0]!;
+    expect(input.shippingLines).toBeUndefined();
+    expect(input.customAttributes).toContainEqual({ key: 'eBay shipping service', value: 'UPS 2nd Day Air' });
+    expect(input.transactions[0].amountSet.shopMoney.amount).toBe('119.95');
+    expect(input.shippingAddress).toMatchObject({ lastName: 'Name' });
+    expect(world.stdout.join('')).not.toContain(PII_FULL_NAME);
+  });
+
+  it('keeps one neutral shipping line when eBay gives conflicting or unusable instructions', async () => {
+    const step = (shippingServiceCode: unknown) => ({ shippingStep: { shippingServiceCode } });
+    const world = await importWithPricing({
+      fulfillmentStartInstructions: [step('UPS2ndDay'), step('FedExGround')],
+      pricingSummary: { deliveryCost: usdMoney('9.95'), total: usdMoney('129.90') },
+    });
+    expect(world.orderCreateCalls[0].shippingLines).toEqual([{
+      title: 'eBay shipping', priceSet: { shopMoney: { amount: '9.95', currencyCode: 'USD' } },
+    }]);
+    expect(selectedShippingService([step('FedEx2Day'), step('FEDEX_2_DAY')])).toBe('FedEx 2Day');
+    expect(selectedShippingService([{ shippingStep: { shippingCarrierCode: 'UPS' } }])).toBeNull();
+    expect(selectedShippingService([{ shippingStep: {
+      shippingCarrierCode: 'UPS', shippingServiceCode: 'FedEx2Day',
+    } }])).toBeNull();
+    for (const input of [undefined, null, {}, PII_EMAIL, PII_FULL_NAME, PII_PHONE, 'FedEx2Day\n', 'future-service']) {
+      expect(selectedShippingService([step(input)])).toBeNull();
+    }
+  });
 
   it('books discounted merchandise and shipping exactly once with uneven unit cents', async () => {
     const world = await importWithPricing({

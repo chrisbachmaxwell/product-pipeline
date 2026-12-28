@@ -21,6 +21,7 @@ import {
 } from '../server/live-listing-catalog-source.js';
 import { loadEbayCredentials } from '../config/credentials.js';
 import { openShadowDatabase } from '../server/shadow-db.js';
+import { selectedShippingService } from './shipping-service.js';
 
 const EBAY_API_HOST = 'https://api.ebay.com';
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -91,6 +92,7 @@ export type EbayShippingPassthrough = Readonly<{
 export type FetchedEbayOrder = PolledEbayOrder & Readonly<{
   paidAmount: Readonly<{ value: string; currency: string }> | null;
   shippingCharge: Readonly<{ value: string; currency: string }> | null;
+  shippingService: string | null;
   shippingPassthrough: EbayShippingPassthrough | null;
 }>;
 
@@ -248,10 +250,13 @@ function extractOrder(raw: unknown, includeShipping: boolean): FetchedEbayOrder 
     });
 
   let shippingPassthrough: EbayShippingPassthrough | null = null;
+  let shippingService: string | null = null;
   if (includeShipping) {
     const instructions = Array.isArray(record.fulfillmentStartInstructions)
       ? record.fulfillmentStartInstructions
       : [];
+    // The service may be present even when eBay omits the ship-to contact.
+    shippingService = selectedShippingService(instructions);
     const shipTo = instructions.length > 0
       ? (asRecord(instructions[0]).shippingStep?.shipTo ?? null)
       : null;
@@ -286,6 +291,7 @@ function extractOrder(raw: unknown, includeShipping: boolean): FetchedEbayOrder 
     paymentStatus,
     total: money(record.pricingSummary?.total),
     shippingCharge,
+    shippingService,
     ...pricing,
     shippingPassthrough,
   });

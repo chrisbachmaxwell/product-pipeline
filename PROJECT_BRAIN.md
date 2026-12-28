@@ -613,6 +613,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-28 eBay shipping service
+
+The operator reported a generic shipping title on paid upgrades. New orders use the service eBay supplies at checkout. The [import contract](docs/ORDER_IMPORT.md) and offline order tests cover paid and free delivery, discounts and uncertain instructions. The next live order with an upgrade should be compared with the service and net charge in Seller Hub. Existing orders require no reimport.
+
 ### 2026-12-23 manual price checks
 
 The operator action requests the configured price sweep without the normal webhook delay. It requires an exact store session and shares the automatic price queue. The price sweep tests simulate a fresh Shopify capture and a matching eBay read after a write, including stale or failed readback. No live sync was requested during development. Verify the next operator-initiated run against Seller Hub after the edited price reaches Shopify.
@@ -939,3 +943,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L153 (2026-12-21, slash variants).** Compare both omitted slashes and slashes replaced by dashes when checking for potential duplicates. An old exact inventory item or ended offer must not hide a live listing with a similar label. Keep exact active matches unchanged. Never use the comparison as a substitute for exact SKU identity in stock, price or order operations.
 
 - **L154 (2026-12-23, price verification).** The listing editor caches eBay details for ten minutes. Reusing that reader for both planning and immediate reconciliation can show the old price after eBay accepted a change. Start a price sweep with a new catalog, read the exact eBay target again without the editor cache and count only confirmed changes as updated. Decimal formatting may differ. Currency and item identity must match.
+
+- **L155 (2026-12-28, buyer-selected shipping).** The [eBay Fulfillment order](https://developer.ebay.com/api-docs/sell/fulfillment/types/sel%3AOrder) carries the selected service in `fulfillmentStartInstructions[].shippingStep.shippingServiceCode`. It can be present without `shipTo`. Read it only on the fresh order and use the approved labels in `src/order-import-admin/shipping-service.ts`. The shipping amount, estimated arrival and eventual tracking carrier do not identify the purchased service.
