@@ -11,13 +11,16 @@
  * logged.
  *
  * Sell-out and restock also support exact offer withdrawal, publication
- * and fresh GETs of the SKU's offers and inventory item. This module is
+ * and fresh GETs of the SKU's offers and inventory item. An unpublished
+ * offer requires a separate SKU update and a quantity-only change via
+ * full offer replacement, preserving all other editable terms. This module is
  * intentionally not imported by the server, webhooks, schedulers, or any
  * legacy sync path. Provider writes are reachable only
  * from the dispatch ceremony in `program.ts`, which requires a reserved
  * migration-store job under a live one-action approval before calling it.
  */
 import { createProductionDispatchTokenProvider } from '../listing-revise-admin/dispatch-adapter.js';
+import { isExactEmptyOffersResponse } from '../shared/ebay-empty-offers.js';
 
 export { createProductionDispatchTokenProvider };
 
@@ -66,12 +69,17 @@ type RestockTarget = AlignPriceInput & Readonly<{ listingId: string }>;
 export type RestockOfferInput = RestockTarget & Readonly<{
   status: 'PUBLISHED' | 'UNPUBLISHED';
   listingStatus: 'ENDED' | 'OUT_OF_STOCK';
+  /** CLI-only evidence from exactRestockRow's fresh two-store capture. */
+  catalogHistoryVerified?: true;
   /** Supply only after the quantity update to verify it before publishing. */
   quantity?: number;
 }>;
 export type ActiveRestockInput = RestockTarget & Readonly<{ quantity: number }>;
 type RestockVerification = Readonly<{
   verifyRestockOffer: (input: RestockOfferInput) => Promise<void>;
+  restoreUnpublishedStock: (
+    input: RestockOfferInput & { quantity: number }, onBeforeWrite?: () => void,
+  ) => Promise<void>;
   verifyActiveRestock: (input: ActiveRestockInput) => Promise<void>;
 }>;
 
@@ -101,7 +109,7 @@ export type PriceInventoryDispatchAdapter = Readonly<{
 type RestockRefusal =
   | 'RESTOCK_READ_FAILED' | 'RESTOCK_EBAY_AUTH' | 'RESTOCK_EBAY_BUSY' | 'RESTOCK_EBAY_WARNING'
   | 'RESTOCK_OFFER_COUNT' | 'RESTOCK_OFFER_IDENTITY' | 'RESTOCK_OFFER_HISTORY'
-  | 'RESTOCK_OFFER_STATUS' | 'RESTOCK_OFFER_FORMAT' | 'RESTOCK_OFFER_HOLD'
+  | 'RESTOCK_OFFER_STATUS' | 'RESTOCK_OFFER_FORMAT' | 'RESTOCK_OFFER_HOLD' | 'RESTOCK_OFFER_TERMS'
   | 'RESTOCK_PRICE_MISSING' | 'RESTOCK_PRICE_CHANGED' | 'RESTOCK_OFFER_STOCK';
 
 export class RestockReadError extends AlignDispatchError {
@@ -130,6 +138,62 @@ function usdCents(value: unknown, grammar = PRICE_AMOUNT): number | null {
   const [dollars, cents = ''] = price.value.split('.');
   const amount = Number(dollars) * 100 + Number(cents.slice(0, 2).padEnd(2, '0'));
   return amount > 0 ? amount : null;
+}
+
+// eBay Inventory API, EbayOfferDetailsWithId (updateOffer) is a complete
+// replacement. Unknown keys must stop the update rather than silently dropping
+// new terms or copying GET-only fields into the PUT.
+const editableTerms = new Set([
+  'availableQuantity', 'categoryId', 'charity', 'extendedProducerResponsibility',
+  'hideBuyerDetails', 'includeCatalogProductDetails', 'listingDescription', 'listingDuration',
+  'listingPolicies', 'listingStartDate', 'lotSize', 'merchantLocationKey', 'pricingSummary',
+  'quantityLimitPerBuyer', 'regulatory', 'secondaryCategoryId', 'storeCategoryNames', 'tax',
+]);
+const readOnlyTerms = new Set([
+  'sku', 'status', 'format', 'marketplaceId', 'offerId', 'listing', 'errors', 'warnings',
+]);
+
+function unpublishedTerms(detail: Record<string, unknown>): Record<string, unknown> {
+  const nonempty = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
+  if (detail.format !== 'FIXED_PRICE') throw new RestockReadError('RESTOCK_OFFER_FORMAT');
+  // Require the price on this exact response. Never patch missing terms
+  // with values from Shopify or a different eBay response.
+  if (detail.pricingSummary == null || readObject(detail.pricingSummary).price == null) {
+    throw new RestockReadError('RESTOCK_PRICE_MISSING');
+  }
+  const policies = readObject(detail.listingPolicies ?? {});
+  if (!nonempty(detail.categoryId) || !nonempty(detail.merchantLocationKey)
+    || !nonempty(policies.fulfillmentPolicyId) || !nonempty(policies.paymentPolicyId)
+    || !nonempty(policies.returnPolicyId)
+    || (detail.listingDuration !== undefined && detail.listingDuration !== 'GTC')) {
+    throw new RestockReadError('RESTOCK_OFFER_TERMS');
+  }
+  const terms: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(detail)) {
+    if (readOnlyTerms.has(key)) continue;
+    if (!editableTerms.has(key) || value == null) throw new RestockReadError('RESTOCK_OFFER_TERMS');
+    terms[key] = value;
+  }
+  return terms;
+}
+
+function checkedWriteResult(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return deny('ALIGN_DISPATCH_REJECTED');
+  }
+  const result = value as Record<string, unknown>;
+  for (const list of [result.errors, result.warnings]) {
+    if (list !== undefined && (!Array.isArray(list) || list.length)) deny('ALIGN_DISPATCH_REJECTED');
+  }
+  return result;
+}
+
+function parseWriteResult(text: string): Record<string, unknown> {
+  try {
+    return checkedWriteResult(JSON.parse(text));
+  } catch {
+    return deny('ALIGN_DISPATCH_REJECTED');
+  }
 }
 
 function collectKeys(value: unknown, keys: string[]): void {
@@ -239,13 +303,16 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     };
   }
 
-  async function boundedPostTo(url: string, body: string): Promise<{ status: number; text: string }> {
+  async function boundedWriteTo(
+    url: string, body: string, method: 'POST' | 'PUT' = 'POST', onBeforeWrite?: () => void,
+  ): Promise<{ status: number; text: string }> {
     const headers = await authorizedHeaders();
+    onBeforeWrite?.();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const response = await fetchImpl(url, {
-        method: 'POST',
+        method,
         headers,
         body,
         redirect: 'error',
@@ -278,7 +345,7 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     input: AlignPriceInput | AlignQuantityInput,
   ): Promise<void> {
     const body = buildBulkUpdateBody(field, input);
-    const response = await boundedPostTo(EBAY_BULK_UPDATE_URL, body);
+    const response = await boundedWriteTo(EBAY_BULK_UPDATE_URL, body);
     if (response.status !== 200) deny('ALIGN_DISPATCH_REJECTED');
     let parsed: unknown;
     try {
@@ -303,7 +370,7 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     if (!SAFE_SKU.test(input.sku) || !EXACT_OFFER_ID.test(input.offerId)) {
       deny('ALIGN_DISPATCH_TARGET_INVALID');
     }
-    const response = await boundedPostTo(
+    const response = await boundedWriteTo(
       'https://api.ebay.com/sell/inventory/v1/offer/'
       + encodeURIComponent(input.offerId) + '/withdraw',
       '{}',
@@ -403,7 +470,7 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     input: RestockOfferInput | ActiveRestockInput,
     status: RestockOfferInput['status'],
     listingStatus: RestockOfferInput['listingStatus'] | 'ACTIVE',
-  ): Promise<void> {
+  ) {
     const expectedCents = usdCents(input.price);
     const checkQuantity = listingStatus === 'ACTIVE' || Object.hasOwn(input, 'quantity');
     const quantity = input.quantity;
@@ -416,7 +483,12 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     // terms present in getOffer. Supplement only missing fields. Every
     // observation must identify this very same offer and agree with every
     // supplied term. Never use an offer-ID read to bypass a duplicate SKU.
-    let historyVerified = false;
+    // eBay documents that getOffer/getOffers omit listing on UNPUBLISHED
+    // offers. Only the same exact offer verified by a fresh CLI catalog can
+    // supply that history. A listing returned here must still agree.
+    const verifiedHistory = status === 'UNPUBLISHED'
+      && 'catalogHistoryVerified' in input && input.catalogHistoryVerified === true;
+    let historyVerified = verifiedHistory;
     let formatVerified = false;
     let priceVerified = false;
     let quantityVerified = false;
@@ -454,8 +526,9 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
       }
       // availableQuantity is already net of prior sales in the Inventory API.
       if (offer.availableQuantity !== undefined) {
-        if (checkQuantity ? offer.availableQuantity !== quantity
-          : status === 'PUBLISHED' && offer.availableQuantity !== 0) {
+        if (typeof offer.availableQuantity !== 'number' || !Number.isSafeInteger(offer.availableQuantity)
+          || offer.availableQuantity < 0 || (checkQuantity ? offer.availableQuantity !== quantity
+            : status === 'PUBLISHED' && offer.availableQuantity !== 0)) {
           throw new RestockReadError('RESTOCK_OFFER_STOCK');
         }
         quantityVerified = true;
@@ -466,6 +539,25 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     if (!historyVerified) {
       // Repeat the US catalog lookup that identified the historical listing.
       observe(await soleOffer(input.sku, true));
+    }
+    if (verifiedHistory && !checkQuantity) {
+      // Validate the exact updateOffer input before reserving a job, then
+      // re-read it in the dispatch step. Never build a PUT from a summary.
+      const readTerms = async () => {
+        const detail = await readRestockRecord('offer/' + encodeURIComponent(input.offerId));
+        observe(detail);
+        return unpublishedTerms(detail);
+      };
+      const terms = await readTerms();
+      const item = await readRestockRecord('inventory_item/' + encodeURIComponent(input.sku));
+      const shipTo = readObject(readObject(item.availability).shipToLocationAvailability);
+      const stock = shipTo.quantity;
+      const locations = shipTo.availabilityDistributions;
+      if (item.sku !== input.sku || typeof stock !== 'number' || !Number.isSafeInteger(stock) || stock < 0
+        || (locations !== undefined && (!Array.isArray(locations) || locations.length > 0))) {
+        throw new RestockReadError('RESTOCK_OFFER_STOCK');
+      }
+      return { stock, terms, readTerms };
     }
     if (!historyVerified || !formatVerified || !priceVerified || (checkQuantity && !quantityVerified)) {
       observe(await readRestockRecord('offer/' + encodeURIComponent(input.offerId)));
@@ -491,6 +583,48 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     await verifyRestockState(input, input.status, input.listingStatus);
   }
 
+  async function restoreUnpublishedStock(
+    input: RestockOfferInput & { quantity: number }, onBeforeWrite?: () => void,
+  ): Promise<void> {
+    const { quantity, ...before } = input;
+    if (before.status !== 'UNPUBLISHED' || before.catalogHistoryVerified !== true
+      || (before.listingStatus !== 'ENDED' && before.listingStatus !== 'OUT_OF_STOCK')
+      || !Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 2_147_483_647) {
+      return deny('ALIGN_DISPATCH_TARGET_INVALID');
+    }
+    const current = await verifyRestockState(before, before.status, before.listingStatus);
+    if (!current) return deny('ALIGN_DISPATCH_READ_FAILED');
+    let terms = current.terms;
+    if (current.stock !== quantity) {
+      // Inventory API PriceQuantity.offers only supports published offers.
+      // Update just the SKU's total using the separate inventory-item form.
+      const request = { sku: before.sku, shipToLocationAvailability: { quantity } };
+      const response = await boundedWriteTo(
+        EBAY_BULK_UPDATE_URL, JSON.stringify({ requests: [request] }), 'POST', onBeforeWrite,
+      );
+      if (response.status !== 200) return deny('ALIGN_DISPATCH_REJECTED');
+      const { responses } = parseWriteResult(response.text);
+      if (!Array.isArray(responses) || responses.length !== 1) return deny('ALIGN_DISPATCH_REJECTED');
+      const result = checkedWriteResult(responses[0]);
+      if (result.statusCode !== 200 || result.sku !== before.sku || result.offerId !== undefined) {
+        return deny('ALIGN_DISPATCH_REJECTED');
+      }
+      // Changing the SKU total can change availability on its own. Check
+      // the offer again before replacing anything, including its price.
+      if (terms.availableQuantity !== quantity) terms = await current.readTerms();
+    }
+    if (terms.availableQuantity === quantity) return;
+    const body = JSON.stringify({ ...terms, availableQuantity: quantity });
+    if (Buffer.byteLength(body, 'utf8') > MAX_PAYLOAD_BYTES) return deny('ALIGN_DISPATCH_PAYLOAD_TOO_LARGE');
+    const response = await boundedWriteTo(
+      'https://api.ebay.com/sell/inventory/v1/offer/' + encodeURIComponent(before.offerId), body, 'PUT', onBeforeWrite,
+    );
+    if (response.status !== 200 && response.status !== 204) return deny('ALIGN_DISPATCH_REJECTED');
+    if (response.text) parseWriteResult(response.text);
+    // The caller checks both quantities, ownership and the original offer
+    // again before attempting publication. No write is ever retried here.
+  }
+
   async function verifyActiveRestock(input: ActiveRestockInput): Promise<void> {
     await verifyRestockState(input, 'PUBLISHED', 'ACTIVE');
   }
@@ -500,20 +634,25 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     const response = await boundedGetFrom(
       'https://api.ebay.com/sell/inventory/v1/offer?sku=' + encodeURIComponent(sku),
     );
-    if (response.status === 404) return null;
+    // Only proven absence may let the marker-only Trading path proceed.
+    if (isExactEmptyOffersResponse(response)) return null;
     if (response.status !== 200) deny('ALIGN_DISPATCH_READ_FAILED');
-    let parsed: unknown;
+    let page: Record<string, unknown>;
     try {
-      parsed = JSON.parse(response.text) as unknown;
+      page = readObject(JSON.parse(response.text));
     } catch {
       return deny('ALIGN_DISPATCH_READ_FAILED');
     }
-    const offers = parsed !== null && typeof parsed === 'object'
-      ? (parsed as { offers?: unknown }).offers : null;
-    if (offers === undefined || offers === null) return null;
-    if (!Array.isArray(offers)) return deny('ALIGN_DISPATCH_READ_FAILED');
-    if (offers.length > 1) deny('ALIGN_DISPATCH_READ_FAILED');
-    if (offers.length === 0) return null;
+    const offers = page.offers;
+    if (!Array.isArray(offers) || offers.length > 1) return deny('ALIGN_DISPATCH_READ_FAILED');
+    if (offers.length === 0) {
+      if (page.total !== 0 || (page.size !== undefined && page.size !== 0)
+        || (page.offset !== undefined && page.offset !== 0)
+        || page.next != null || page.prev != null || page.previous != null
+        || [page.warnings, page.errors].some(entries => entries !== undefined
+          && (!Array.isArray(entries) || entries.length > 0))) return deny('ALIGN_DISPATCH_READ_FAILED');
+      return null;
+    }
     const offer = offers[0] as { offerId?: unknown; status?: unknown };
     if (typeof offer.offerId !== 'string' || !EXACT_OFFER_ID.test(offer.offerId)
       || typeof offer.status !== 'string') {
@@ -524,17 +663,23 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
 
   async function publishOffer(offerId: string): Promise<string> {
     if (!EXACT_OFFER_ID.test(offerId)) deny('ALIGN_DISPATCH_TARGET_INVALID');
-    const response = await boundedPostTo(
+    const response = await boundedWriteTo(
       'https://api.ebay.com/sell/inventory/v1/offer/'
       + encodeURIComponent(offerId) + '/publish',
       '{}',
     );
     if (response.status !== 200) {
-      const sanitized = response.text
-        .replace(/[A-Za-z0-9+/=_-]{20,}/g, '…')
-        .slice(0, 300);
+      // eBay error text and parameters may contain merchant data.
+      let codes: number[] = [];
+      try {
+        const errors = readObject(JSON.parse(response.text)).errors;
+        if (Array.isArray(errors)) {
+          codes = errors.map(error => error?.errorId)
+            .filter(id => Number.isSafeInteger(id) && id > 0 && id <= 999_999_999).slice(0, 5);
+        }
+      } catch { /* Retain only the HTTP status for malformed responses. */ }
       console.warn('EBAY_RELIST_PUBLISH_REJECTED status=' + response.status
-        + ' offer=' + offerId + ' ' + sanitized);
+        + (codes.length ? ' codes=' + codes.join(',') : ''));
       deny('ALIGN_DISPATCH_REJECTED');
     }
     let parsed: unknown;
@@ -557,6 +702,7 @@ export function createPriceInventoryDispatchAdapter(dependencies: Readonly<{
     withdrawOffer,
     getOfferBySku,
     verifyRestockOffer,
+    restoreUnpublishedStock,
     verifyActiveRestock,
     publishOffer,
   });

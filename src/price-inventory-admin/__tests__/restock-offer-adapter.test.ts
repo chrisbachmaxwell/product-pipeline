@@ -38,6 +38,158 @@ function fixture(...responses: unknown[]) {
   return { adapter, calls };
 }
 
+describe('restoring stock on a verified unpublished offer', () => {
+  const approval = { ...ended, catalogHistoryVerified: true } as const;
+  const restore = { ...approval, quantity: 1 };
+  const terms = {
+    ...offer, listing: undefined, availableQuantity: 0, categoryId: '3323',
+    merchantLocationKey: 'primary', listingDuration: 'GTC', listingDescription: 'Original description',
+    listingPolicies: {
+      paymentPolicyId: '111', returnPolicyId: '222', fulfillmentPolicyId: '333',
+      bestOfferTerms: { bestOfferEnabled: true }, shippingCostOverrides: [],
+    },
+    includeCatalogProductDetails: false, hideBuyerDetails: false, storeCategoryNames: ['/Cameras'],
+    tax: { applyTax: false }, quantityLimitPerBuyer: 1,
+  };
+  const stocked = { ...terms, availableQuantity: 1 };
+  const empty = { ...item, availability: { shipToLocationAvailability: { quantity: 0 } } };
+  const success = { responses: [{ sku: target.sku, statusCode: 200 }] };
+  const writeFailed = { code: 'ALIGN_DISPATCH_REJECTED' };
+
+  it('uses SKU-only bulk update followed by a complete quantity-only offer replacement', async () => {
+    const current = { ...terms, listing: offer.listing, listingDescription: 'Most recent eBay description' };
+    const { adapter, calls } = fixture(
+      page(terms), terms, empty, success, current, new Response(null, { status: 204 }),
+    );
+    await adapter.restoreUnpublishedStock(restore);
+    expect(calls.map(c => [c.init.method, c.url.split('/v1/')[1]])).toEqual([
+      ['GET', 'offer?sku=CAN2470-U300&limit=25&offset=0'],
+      ['GET', 'offer/558800112233'],
+      ['GET', 'inventory_item/CAN2470-U300'],
+      ['POST', 'bulk_update_price_quantity'],
+      ['GET', 'offer/558800112233'],
+      ['PUT', 'offer/558800112233'],
+    ]);
+    expect(JSON.parse(String(calls[3]!.init.body))).toEqual({
+      requests: [{ sku: target.sku, shipToLocationAvailability: { quantity: 1 } }],
+    });
+    expect(calls[5]!.init).toMatchObject({
+      redirect: 'error', signal: expect.any(AbortSignal),
+      headers: { 'Content-Language': 'en-US', 'Accept-Language': 'en-US', 'Content-Type': 'application/json' },
+    });
+    const { listing, status, offerId, sku, format, marketplaceId, ...editable } = current;
+    expect(JSON.parse(String(calls[5]!.init.body))).toStrictEqual({ ...editable, availableQuantity: 1 });
+  });
+
+  it('uses verified catalog history for omitted listing records before and after restoration', async () => {
+    const { adapter, calls } = fixture(page(terms), terms, empty, page(stocked), item);
+    await adapter.verifyRestockOffer(approval);
+    await adapter.verifyRestockOffer(restore);
+    expect(calls.every(c => c.init.method === 'GET')).toBe(true);
+    // No such substitution is allowed once the listing is published.
+    const missing = fixture(page({ ...stocked, status: 'PUBLISHED' }));
+    await expect(missing.adapter.verifyActiveRestock(active))
+      .rejects.toMatchObject({ reason: 'RESTOCK_OFFER_HISTORY' });
+  });
+
+  it('does not rewrite aligned stock or replace a now-aligned offer', async () => {
+    const cases: [unknown[], string[]][] = [
+      [[page(stocked), stocked, item], []],
+      [[page(stocked), stocked, empty, success], ['POST']],
+      [[page(terms), terms, empty, success, stocked], ['POST']],
+      [[page(terms), terms, item, {}], ['PUT']],
+    ];
+    for (const [responses, methods] of cases) {
+      const { adapter, calls } = fixture(...responses);
+      let attempts = 0;
+      await adapter.restoreUnpublishedStock(restore, () => { attempts += 1; });
+      expect(attempts).toBe(methods.length);
+      expect(calls.map(c => c.init.method).filter(method => method !== 'GET')).toEqual(methods);
+    }
+  });
+
+  it('rechecks the writer between the SKU and offer updates and respects a pause', async () => {
+    const { adapter, calls } = fixture(page(terms), terms, empty, success, terms);
+    const checks: number[] = [];
+    await expect(adapter.restoreUnpublishedStock(restore, () => {
+      checks.push(calls.length);
+      if (checks.length === 2) throw new Error('paused');
+    })).rejects.toThrow('paused');
+    expect(checks).toEqual([3, 5]);
+    expect(calls.map(c => c.init.method)).toEqual(['GET', 'GET', 'GET', 'POST', 'GET']);
+  });
+
+  it('handles an omitted offer allocation and requires positive evidence after a replacement', async () => {
+    const missing = { ...terms, availableQuantity: undefined };
+    const { adapter, calls } = fixture(page(missing), missing, item, {}, page(missing), missing);
+    await adapter.restoreUnpublishedStock(restore);
+    expect(JSON.parse(String(calls[3]!.init.body)).availableQuantity).toBe(1);
+    await expect(adapter.verifyRestockOffer(restore)).rejects.toMatchObject({ reason: 'RESTOCK_OFFER_STOCK' });
+  });
+
+  it('requires a positive quantity, fresh history evidence and an unpublished target', async () => {
+    const { adapter, calls } = fixture();
+    for (const bad of [
+      { ...restore, quantity: 0 }, { ...restore, quantity: 1.25 }, { ...restore, quantity: 2 ** 31 },
+      { ...restore, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' } as const,
+      { ...ended, quantity: 1 }, { ...restore, offerId: '/other' },
+    ]) {
+      await expect(adapter.restoreUnpublishedStock(bad)).rejects.toMatchObject({
+        code: 'ALIGN_DISPATCH_TARGET_INVALID',
+      });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects contradictory or incomplete exact detail before a stock write, including at preflight', async () => {
+    for (const changes of [
+      { sku: 'OTHER' }, { status: 'PUBLISHED' }, { offerId: '123' }, { format: undefined },
+      { categoryId: '' }, { merchantLocationKey: undefined }, { listingPolicies: { paymentPolicyId: '111' } },
+      { listing: { ...offer.listing, listingId: '123' } }, { listing: { ...offer.listing, listingOnHold: true } },
+      { pricingSummary: undefined }, { pricingSummary: { price: { value: '1', currency: 'USD' } } },
+      { availableQuantity: -1 }, { unknownTerms: 'do not silently drop new settings' },
+    ]) {
+      const bad = { ...terms, ...changes };
+      const { adapter, calls } = fixture(page(terms), bad, page(terms), bad);
+      await expect(adapter.verifyRestockOffer(approval)).rejects.toMatchObject(failedRead);
+      await expect(adapter.restoreUnpublishedStock(restore)).rejects.toMatchObject(failedRead);
+      expect(calls).toHaveLength(4);
+      expect(calls.every(c => c.init.method === 'GET')).toBe(true);
+    }
+  });
+
+  it('stops before PUT for a partial, rejected or mismatched SKU write, or a changed offer', async () => {
+    for (const response of [
+      { responses: [] }, { responses: [...success.responses, ...success.responses] },
+      { responses: [{ statusCode: 200, sku: 'WRONG' }] },
+      { responses: [{ statusCode: 200, sku: target.sku, offerId: target.offerId }] },
+      { responses: [{ statusCode: 200, sku: target.sku, errors: [{ message: 'private' }] }] },
+      { responses: [{ statusCode: 400, sku: target.sku }] },
+      new Response('private', { status: 207 }),
+    ]) {
+      const { adapter, calls } = fixture(page(terms), terms, empty, response);
+      await expect(adapter.restoreUnpublishedStock(restore)).rejects.toMatchObject(writeFailed);
+      expect(calls).toHaveLength(4);
+    }
+    const { adapter, calls } = fixture(page(terms), terms, empty, success, live);
+    await expect(adapter.restoreUnpublishedStock(restore)).rejects.toMatchObject(failedRead);
+    expect(calls).toHaveLength(5);
+  });
+
+  it('never retries rejected or uncertain PUTs or exposes provider data', async () => {
+    for (const response of [
+      new Response('private', { status: 400 }), new Response('private', { status: 200 }),
+      { errors: [{ message: 'private' }] }, { warnings: [{ message: 'private' }] }, new Error('private'),
+    ]) {
+      const { adapter, calls } = fixture(page(terms), terms, item, response);
+      await expect(adapter.restoreUnpublishedStock(restore)).rejects.toMatchObject({
+        message: 'Price/inventory alignment dispatch adapter failed',
+      });
+      expect(calls.map(c => c.init.method)).toEqual(['GET', 'GET', 'GET', 'PUT']);
+    }
+  });
+});
+
 describe('retained inventory offer verification', () => {
   it.each([
     ['UNPUBLISHED', 'ENDED'],
@@ -262,8 +414,16 @@ describe('retained inventory offer verification', () => {
     }
   });
 
-  it('preserves the original SKU lookup contract for the scheduled sweep', async () => {
-    const { adapter } = fixture(new Response(null, { status: 404 }), { offers: [offer] });
+  it('requires positive evidence that no Inventory offer exists before a scheduled Trading relist', async () => {
+    for (const bad of [new Response(null, { status: 404 }), {}, { offers: [] },
+      { total: 1, offers: [] }, { total: 0, offers: [], next: 'page2' },
+      { total: 0, offers: [], warnings: [{}] }]) {
+      await expect(fixture(bad).adapter.getOfferBySku(target.sku)).rejects.toMatchObject(failedRead);
+    }
+    const empty = Response.json({ errors: [{ errorId: 25713, domain: 'API_INVENTORY', category: 'Request' }] },
+      { status: 404 });
+    const { adapter } = fixture(empty, { total: 0, offers: [] }, { offers: [offer] });
+    expect(await adapter.getOfferBySku(target.sku)).toBeNull();
     expect(await adapter.getOfferBySku(target.sku)).toBeNull();
     expect(await adapter.getOfferBySku(target.sku)).toEqual({ offerId: target.offerId, status: 'UNPUBLISHED' });
   });

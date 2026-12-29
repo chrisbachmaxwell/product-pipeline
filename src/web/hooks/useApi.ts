@@ -33,6 +33,14 @@ export class ApiError extends Error {
   }
 }
 
+// Distinguish an exact Shopify middleware refusal from a provider error
+// that happens to use the same status or text. This request never ran.
+export class SessionRejected extends ApiError {
+  constructor() {
+    super(SESSION_HELP, 401, 'API_AUTH_REQUIRED');
+  }
+}
+
 class ApiClient {
   private baseUrl = '/api';
 
@@ -62,7 +70,8 @@ class ApiClient {
       // Only this middleware rejection proves the handler never ran.
       // Never replay a provider error or a request with an unknown outcome.
       if (response.status === 401 && body?.code === 'API_AUTH_REQUIRED' && body.error === 'Unauthorized') {
-        if (!retrySession || response.redirected) throw new Error(SESSION_HELP);
+        if (response.redirected) throw new Error(SESSION_HELP);
+        if (!retrySession) throw new SessionRejected();
         const headers = new Headers(options.headers);
         headers.set('Authorization', `Bearer ${await refreshedToken()}`);
         return this.request<T>(endpoint, { ...options, headers }, false);

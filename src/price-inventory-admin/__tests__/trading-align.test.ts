@@ -768,10 +768,8 @@ describe('trading-model price/inventory alignment dispatch', () => {
     expect(inventoryCalls).toEqual(['withdraw:' + OFFER]);
   });
 
-  it('relists an Inventory-model listing on restock via publishOffer (L83)', async () => {
-    // The restock half of the L64 guard, unimplemented until 2026-09-26: an
-    // offer withdrawn at sell-out survives as UNPUBLISHED, and the relist is
-    // quantity-realign + publishOffer — the Trading relist must NOT fire.
+  it('blocks an unexpected Inventory offer when only a Trading end marker is available', async () => {
+    // Exact Inventory relisting through the same sweep is exercised by canceled-sale-restock.test.ts.
     const world = createTradingWorld();
     const beliefPath = path.join(
       fs.mkdtempSync(path.join(os.tmpdir(), 'inv-relist-')), 'beliefs.sqlite',
@@ -840,11 +838,9 @@ describe('trading-model price/inventory alignment dispatch', () => {
       '--end-at-zero', '--relist-on-restock', '--belief-store', beliefPath,
     ], { from: 'user' });
     const summary = lastJson(stdout);
-    expect(summary).toMatchObject({ status: 'swept', relisted: 1 });
-    const relistResult = (summary.results as Array<Record<string, unknown>>)
-      .find((entry) => entry.dispatchMode === 'relisted_after_restock')!;
-    expect(relistResult).toMatchObject({ newListingId: '200000000002' });
-    expect(inventoryCalls).toEqual(['quantity:3', 'publish:' + OFFER]);
+    expect(summary).toMatchObject({ status: 'swept-with-failures', relisted: 0, failed: 1 });
+    expect(summary.results).toContainEqual({ sku: SKU, status: 'denied', code: 'RESTOCK_TARGET_CHANGED' });
+    expect(inventoryCalls).toEqual([]);
   });
 
   it('refuses --end-at-zero for a price sweep', async () => {

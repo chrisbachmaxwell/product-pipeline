@@ -613,6 +613,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-29 retained offer recovery
+
+The old quantity operation could fail before publishing an unpublished offer, leaving an unresolved attempt. The [restock procedure](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns) separates SKU stock from offer quantity and adds an explicit verification action. The original exact offer identity still blocks duplicate attempts. Integration tests exercise recovery with a real temporary audit store and simulated eBay responses. A live sale or return still needs a matching Seller Hub listing, price and quantity readback to establish provider success.
+
 ### 2026-12-28 eBay shipping service
 
 The operator reported a generic shipping title on paid upgrades. New orders use the service eBay supplies at checkout. The [import contract](docs/ORDER_IMPORT.md) and offline order tests cover paid and free delivery, discounts and uncertain instructions. The next live order with an upgrade should be compared with the service and net charge in Seller Hub. Existing orders require no reimport.
@@ -945,3 +949,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L154 (2026-12-23, price verification).** The listing editor caches eBay details for ten minutes. Reusing that reader for both planning and immediate reconciliation can show the old price after eBay accepted a change. Start a price sweep with a new catalog, read the exact eBay target again without the editor cache and count only confirmed changes as updated. Decimal formatting may differ. Currency and item identity must match.
 
 - **L155 (2026-12-28, buyer-selected shipping).** The [eBay Fulfillment order](https://developer.ebay.com/api-docs/sell/fulfillment/types/sel%3AOrder) carries the selected service in `fulfillmentStartInstructions[].shippingStep.shippingServiceCode`. It can be present without `shipTo`. Read it only on the fresh order and use the approved labels in `src/order-import-admin/shipping-service.ts`. The shipping amount, estimated arrival and eventual tracking carrier do not identify the purchased service.
+
+- **L156 (2026-12-29, relisting).** [eBay PriceQuantity](https://developer.ebay.com/api-docs/sell/inventory/types/slr:PriceQuantity) limits the offers array to published offers. For an unpublished offer, update SKU stock separately and use [updateOffer](https://developer.ebay.com/api-docs/sell/inventory/resources/offer/methods/updateOffer) only if the allocation still differs. It replaces the entire offer. Preserve all supported settings from the exact live detail and stop on unknown terms. An unpublished detail can omit listing history. Require independent evidence from the exact fresh catalog before accepting that omission. An expired approval alone never proves publication failed.

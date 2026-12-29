@@ -1,6 +1,7 @@
 import { parseStringPromise } from 'xml2js';
 import { loadEbayCredentials } from '../config/credentials.js';
 import { createListingCatalogSnapshotStore } from './listing-catalog-snapshot-store.js';
+import { isExactEmptyOffersResponse } from '../shared/ebay-empty-offers.js';
 import { warn } from '../utils/logger.js';
 import { openShadowDatabase } from './shadow-db.js';
 import {
@@ -882,31 +883,6 @@ async function filterExactAbsentInventoryGhosts(
     () => worker(),
   ));
   return input.inventoryItems.filter((entry) => !absentSkus.has(entry.sku));
-}
-
-/**
- * eBay returns a 404 / 25713 for getOffers when an inventory item exists but
- * has no offer. That is complete coverage (the empty set), not a failed read.
- * Keep the exception local to the per-SKU offer collection and require the
- * exact fixed response envelope so every other provider error still fails the
- * whole census closed.
- */
-function isExactEmptyOffersResponse(response: Readonly<{
-  status: number;
-  text: string;
-}>): boolean {
-  if (response.status !== 404) return false;
-  try {
-    const body = parseJsonRecord(response.text);
-    if (!Array.isArray(body.errors) || body.errors.length !== 1) return false;
-    const providerError = asRecord(body.errors[0]);
-    return providerError.errorId === 25713
-      && providerError.domain === 'API_INVENTORY'
-      && typeof providerError.category === 'string'
-      && providerError.category.toLocaleLowerCase('en-US') === 'request';
-  } catch {
-    return false;
-  }
 }
 
 async function inventoryGetOffers(accessToken: string, path: string): Promise<Record<string, any>> {

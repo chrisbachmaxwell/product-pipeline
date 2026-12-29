@@ -843,8 +843,8 @@ export function buildPriceInventoryAdminProgram(
    * Relist ONE previously-ended listing because Shopify stock returned.
    *
    * Same ceremony spine as dispatchOneAlignment -- ownership precheck,
-   * occasioned idempotent intent, single-use approval, job reservation, one
-   * bounded provider call, post-dispatch reconciliation -- with a relist
+   * occasioned idempotent intent, single-use approval, job reservation,
+   * bounded provider calls, post-dispatch reconciliation -- with a relist
    * manifest binding the exact ended listing id and the exact Shopify
    * quantity and price the revived listing must carry. The ended-listing
    * marker that selected this row is a HINT only: eBay itself refuses a
@@ -862,6 +862,9 @@ export function buildPriceInventoryAdminProgram(
     endedListingId: string;
     exactOffer?: RestockTarget;
     actorDigest?: string;
+    /** Verification is a distinct, observation-only invocation. */
+    verifyPrevious?: { beliefs: QuantityBeliefStore };
+    sweepMarker?: { beliefs: QuantityBeliefStore; endedAtUtc: string };
     clock: () => string;
   }): Promise<Record<string, unknown>> {
     const { store, row, clock } = input;
@@ -878,15 +881,22 @@ export function buildPriceInventoryAdminProgram(
     }
     const exact = input.exactOffer;
     const adapter = createAdapter();
+    if (input.verifyPrevious && (!input.actorDigest || exact?.status !== 'UNPUBLISHED')) {
+      return deny('RESTOCK_PREVIOUS_UNVERIFIED');
+    }
+    const startedCheck = clock();
     if (exact) {
       const lifecycle = store.getCurrentOwnership('listingEndRelist');
       if (exact.status === 'UNPUBLISHED' && (!lifecycle || lifecycle.owner !== 'product_pipeline'
         || !lifecycle.singleWriterVerified)) deny('REALIGN_OWNERSHIP_NOT_ESTABLISHED');
-      if (!adapter.verifyRestockOffer || !adapter.verifyActiveRestock) return deny('RESTOCK_OFFER_UNVERIFIED');
+      if (!adapter.verifyRestockOffer || !adapter.verifyActiveRestock
+        || (exact.status === 'UNPUBLISHED' && !adapter.restoreUnpublishedStock)) {
+        return deny('RESTOCK_OFFER_UNVERIFIED');
+      }
       try {
         await adapter.verifyRestockOffer({
           sku, offerId: exact.offerId, listingId: exact.listingId,
-          status: exact.status, listingStatus: exact.listingStatus, price,
+          status: exact.status, listingStatus: exact.listingStatus, price, catalogHistoryVerified: true,
         });
       } catch (error) {
         // Only this initial read is known to precede every provider write.
@@ -897,6 +907,10 @@ export function buildPriceInventoryAdminProgram(
         return deny(error instanceof AlignDispatchError && error.code === 'ALIGN_DISPATCH_AUTHORITY_UNAVAILABLE'
           ? 'RESTOCK_EBAY_AUTH' : 'RESTOCK_READ_FAILED');
       }
+    } else if (await adapter.getOfferBySku(sku) !== null) {
+      // An offer appeared outside the captured catalog. Never send a bulk
+      // update to it or fall back to Trading. Wait for exact offer evidence.
+      return deny('RESTOCK_TARGET_CHANGED');
     }
     const manifestDigest = sha256Digest({
       schemaVersion: 1,
@@ -943,6 +957,57 @@ export function buildPriceInventoryAdminProgram(
     while (store.getIntent(intentKey) !== null) {
       const { latestExpiresEpochMs: expiresAt, jobCount } = store.getIntentApprovalState(intentKey);
       const approvalActionable = expiresAt !== null && expiresAt > nowEpochMs;
+      if (exact && input.verifyPrevious && store.hasUnsettledJobForIntent(intentKey)) {
+        const prior = store.getUnresolvedInventoryAttempt(intentKey);
+        if (!prior || jobCount !== 1 || expiresAt === null || !adapter.verifyRestockOffer) {
+          return deny('RESTOCK_PREVIOUS_UNVERIFIED');
+        }
+        // Expiration alone is never evidence. Require a settled observation
+        // window, no live match in a fresh full catalog, then two independent
+        // positive reads of the same retained, inactive offer. A 404, timeout,
+        // conflicting term or an incomplete read cannot unlock a retry.
+        if (approvalActionable || Date.parse(startedCheck) < Date.parse(prior.requiredAtUtc) + APPROVAL_TTL_MS) {
+          return deny('RESTOCK_WAIT_FOR_VERIFICATION');
+        }
+        await waitForReadback();
+        try {
+          await adapter.verifyRestockOffer({
+            sku, offerId: exact.offerId, listingId: exact.listingId, status: exact.status,
+            listingStatus: exact.listingStatus, price, catalogHistoryVerified: true,
+          });
+        } catch {
+          return deny('RESTOCK_PREVIOUS_UNVERIFIED');
+        }
+        const completed = clock();
+        const runId = `price-inventory-run:${uuid()}`;
+        const observedDigest = sha256Digest({
+          kind: 'retained_offer_still_unpublished', exact, startedCheck, completed,
+        });
+        const resultDigest = sha256Digest({
+          intentKey, prior: prior.evidenceDigest, manifestDigest, observedDigest, effect: 'effect_absent',
+        });
+        store.recordReconciliationRun({
+          runId, responsibility: 'inventory', targetIdentityKey, mode: 'production_canary',
+          status: 'passed', authoritative: true, sourceSnapshotDigest: prior.evidenceDigest,
+          targetSnapshotDigest: observedDigest, resultDigest, authorityEvidenceDigest: manifestDigest,
+          externalWritesObserved: 0, startedAtUtc: startedCheck, completedAtUtc: completed, exceptions: [],
+          targetEffectObservation: {
+            observationId: `price-inventory-observation:${uuid()}`, intentKey,
+            responsibility: 'inventory', effect: 'effect_absent', observedDigest,
+          },
+          audit: { eventId: `reconciliation:${runId}`, occurredAtUtc: completed },
+        });
+        // A prior sweep must not automatically publish after this check.
+        const { beliefs } = input.verifyPrevious;
+        if (beliefs.endedFor(sku)?.listingId === exact.listingId) beliefs.forgetEnded(sku);
+        const reconciledAtUtc = clock();
+        store.resolveUnknownAttempt({
+          jobId: prior.jobId, attemptId: prior.attemptId, resolution: 'confirmed_missing',
+          reconciliationRunId: runId, reconciliationResultDigest: resultDigest, reconciledAtUtc,
+          audit: { eventId: `resolution:${runId}`, occurredAtUtc: reconciledAtUtc },
+        });
+        return { status: 'verified-absent', externalCommerceWritesAttempted: 0 };
+      }
       if (exact ? jobCount === 0 || store.hasUnsettledJobForIntent(intentKey)
         : approvalActionable && store.hasUnsettledJobForIntent(intentKey)) {
         deny('REALIGN_INTENT_IN_FLIGHT');
@@ -957,6 +1022,15 @@ export function buildPriceInventoryAdminProgram(
         desiredStateDigest,
         occasion,
       });
+    }
+    if (input.verifyPrevious) return deny('RESTOCK_PREVIOUS_UNVERIFIED');
+    // A manual verification may consume this marker during the async
+    // preflight. Recheck it after inspecting the previous intent, before
+    // reserving any fresh automatic action.
+    if (!input.actorDigest) {
+      const marker = input.sweepMarker?.beliefs.endedFor(sku);
+      if (!marker || marker.listingId !== input.endedListingId
+        || marker.endedAtUtc !== input.sweepMarker?.endedAtUtc) return deny('RESTOCK_TARGET_CHANGED');
     }
     const createdAtUtc = clock();
     store.createIdempotencyIntent({
@@ -1010,42 +1084,37 @@ export function buildPriceInventoryAdminProgram(
     let dispatchFailureCode: string | null = null;
     let newListingId: string | null = null;
     let writesAttempted = 0;
+    let unconfirmed = 'RESTOCK_STOCK_UNCONFIRMED';
+    const beforeOfferWrite = () => {
+      for (const responsibility of ['inventory', 'listingEndRelist'] as const) {
+        const current = store.getCurrentOwnership(responsibility);
+        if (current?.owner !== 'product_pipeline' || !current.singleWriterVerified) {
+          deny('REALIGN_OWNERSHIP_NOT_ESTABLISHED');
+        }
+      }
+      writesAttempted += 1;
+    };
     try {
       if (exact) {
-        // OUT_OF_STOCK on a published offer needs only stock restored.
-        // Never fall through to Trading or create a replacement offer.
-        writesAttempted += 1;
-        await adapter.updateOfferQuantity({ sku, offerId: exact.offerId, quantity });
         if (exact.status === 'UNPUBLISHED') {
-          await verifyAfterWrite(() => adapter.verifyRestockOffer!({ ...exact, price, quantity }));
-          // The operator can pause either writer while eBay is processing the quantity.
-          for (const responsibility of ['inventory', 'listingEndRelist'] as const) {
-            const current = store.getCurrentOwnership(responsibility);
-            if (current?.owner !== 'product_pipeline' || !current.singleWriterVerified) {
-              deny('REALIGN_OWNERSHIP_NOT_ESTABLISHED');
-            }
-          }
-          writesAttempted += 1;
+          const target = { ...exact, price, quantity, catalogHistoryVerified: true as const };
+          await adapter.restoreUnpublishedStock!(target, beforeOfferWrite);
+          await verifyAfterWrite(() => adapter.verifyRestockOffer!(target));
+          beforeOfferWrite();
+          unconfirmed = 'RESTOCK_PUBLISH_UNCONFIRMED';
           newListingId = await adapter.publishOffer(exact.offerId);
         } else {
+          // A PUBLISHED / OUT_OF_STOCK offer needs only a stock update.
+          writesAttempted += 1;
+          await adapter.updateOfferQuantity({ sku, offerId: exact.offerId, quantity });
           newListingId = exact.listingId;
         }
+        unconfirmed = 'RESTOCK_LIVE_UNCONFIRMED';
       } else {
-        // Existing marker-only path for listings without retained history.
-        const offer = await adapter.getOfferBySku(sku);
-        if (offer !== null && offer.status === 'UNPUBLISHED') {
-          writesAttempted += 1;
-          await adapter.updateOfferQuantity({ sku, offerId: offer.offerId, quantity });
-          writesAttempted += 1;
-          newListingId = await adapter.publishOffer(offer.offerId);
-        } else {
-          writesAttempted += 1;
-          newListingId = await createTradingAdapter().relistFixedPriceItem({
-            listingId: input.endedListingId,
-            quantity,
-            price,
-          });
-        }
+        writesAttempted += 1;
+        newListingId = await createTradingAdapter().relistFixedPriceItem({
+          listingId: input.endedListingId, quantity, price,
+        });
       }
     } catch (error) {
       dispatchFailed = true;
@@ -1155,6 +1224,7 @@ export function buildPriceInventoryAdminProgram(
       status: exact && !observedActive ? 'dispatched-unresolved'
         : dispatchFailed ? 'provider-rejected' : 'relisted',
       dispatchMode: 'relisted_after_restock',
+      pendingCode: exact && !observedActive ? unconfirmed : null,
       jobId,
       attemptId,
       intentKey,
@@ -1386,6 +1456,8 @@ export function buildPriceInventoryAdminProgram(
     .option('--max-actions <n>', `Provider writes to attempt, max ${SWEEP_HARD_CAP}`)
     .option('--restock-target <json>',
       'Operator approval for exactly one retained offer. Skips all batch work and requires restock policy.')
+    .option('--verify-previous-restock',
+      'Check one prior unresolved relist against eBay without publishing or changing stock.')
     .option(
       '--belief-store <path>',
       'Quantity-belief cache path. Beliefs are recorded whenever eBay state is '
@@ -1419,6 +1491,7 @@ export function buildPriceInventoryAdminProgram(
       endAtZero?: boolean;
       relistOnRestock?: boolean;
       restockTarget?: string;
+      verifyPreviousRestock?: boolean;
     }) => {
       const started = new Date().toISOString();
       try {
@@ -1461,16 +1534,31 @@ export function buildPriceInventoryAdminProgram(
             deny('REALIGN_OWNERSHIP_NOT_ESTABLISHED');
           }
 
+          if (options.verifyPreviousRestock && !options.restockTarget) return deny('RESTOCK_PREVIOUS_UNVERIFIED');
           if (options.restockTarget !== undefined) {
             if (!options.relistOnRestock || !beliefs) return deny('RESTOCK_TARGET_CHANGED');
             const { actorDigest, ...approved } = parseRestockApproval(options.restockTarget);
             // A normal UI read can fall back to the last good disk snapshot.
             // Manual restock requires a new successful capture of BOTH stores.
-            const fresh = await (dependencies.getSnapshot ?? captureLiveListingCatalog)();
+            let fresh: LiveListingCatalogSnapshot;
+            try {
+              fresh = await (dependencies.getSnapshot ?? captureLiveListingCatalog)();
+            } catch {
+              return deny('RESTOCK_CATALOG_UNAVAILABLE');
+            }
             const row = exactRestockRow(fresh, approved, now());
             const result = await dispatchOneRelist({
               store, row, clock, endedListingId: approved.listingId, exactOffer: approved, actorDigest,
+              verifyPrevious: options.verifyPreviousRestock ? { beliefs } : undefined,
             });
+            if (options.verifyPreviousRestock) {
+              if (result.status !== 'verified-absent') return deny('RESTOCK_PREVIOUS_UNVERIFIED');
+              io.stdout(JSON.stringify({
+                command: 'verify-previous-restock', status: 'verified-absent', sku: approved.sku,
+                offerId: approved.offerId, listingId: approved.listingId,
+              }));
+              return;
+            }
             const verified = result.resolution === 'resolved_existing';
             if (verified) {
               if (beliefs.endedFor(approved.sku)?.listingId === approved.listingId) {
@@ -1481,7 +1569,7 @@ export function buildPriceInventoryAdminProgram(
             io.stdout(JSON.stringify({
               command: 'restock-offer', status: verified ? 'verified' : 'pending',
               sku: approved.sku, offerId: approved.offerId, listingId: verified ? result.newListingId : null,
-              jobId: result.jobId, attemptId: result.attemptId, code: result.providerFailureCode,
+              jobId: result.jobId, attemptId: result.attemptId, code: result.pendingCode,
             }));
             return;
           }
@@ -1654,6 +1742,7 @@ export function buildPriceInventoryAdminProgram(
                 const result = await dispatchOneRelist({
                   store, row, exactOffer: exactOffer ?? undefined,
                   endedListingId: marker.listingId,
+                  sweepMarker: { beliefs, endedAtUtc: marker.endedAtUtc },
                   clock,
                 });
                 relistWrites += Number(result.externalCommerceWritesAttempted);

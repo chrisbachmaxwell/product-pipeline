@@ -2,25 +2,62 @@ import React, { useRef, useState } from 'react';
 import { Banner, BlockStack, Button, Card, InlineStack, Text } from '@shopify/polaris';
 import { useMutation } from '@tanstack/react-query';
 import type { RestockTarget } from '../../shared/restock-offer.js';
-import { ApiError, apiClient } from '../hooks/useApi';
+import { ApiError, apiClient, SessionRejected } from '../hooks/useApi';
 import { formatListingPrice } from '../operator-ui';
 
 type Props = { target: RestockTarget; checkStatus: () => Promise<boolean> };
+type RelistResult = { status: 'verified' | 'pending'; listingId: string | null; code?: string };
+type Verification = 'idle' | 'checking' | 'waiting' | 'blocked' | 'absent';
 
 // Only these preflight refusals prove that no write began. Neither a message
 // suffix nor an unconfirmed request is sufficient to reopen confirmation.
 const refusedBeforeWrite = new Set([
+  'PUBLISH_BUSY', 'RESTOCK_CATALOG_UNAVAILABLE',
   'RESTOCK_TARGET_CHANGED', 'RESTOCK_OFFER_UNVERIFIED', 'RESTOCK_HELD',
   'RESTOCK_READ_FAILED', 'RESTOCK_EBAY_AUTH', 'RESTOCK_EBAY_BUSY', 'RESTOCK_EBAY_WARNING',
   'RESTOCK_OFFER_COUNT', 'RESTOCK_OFFER_IDENTITY', 'RESTOCK_OFFER_HISTORY',
-  'RESTOCK_OFFER_STATUS', 'RESTOCK_OFFER_FORMAT', 'RESTOCK_OFFER_HOLD',
+  'RESTOCK_OFFER_STATUS', 'RESTOCK_OFFER_FORMAT', 'RESTOCK_OFFER_HOLD', 'RESTOCK_OFFER_TERMS',
   'RESTOCK_PRICE_MISSING', 'RESTOCK_PRICE_CHANGED', 'RESTOCK_OFFER_STOCK',
 ]);
 
-export async function checkRelistStatus(error: unknown, checkStatus: Props['checkStatus']) {
+export async function checkRelistStatus(
+  error: unknown, checkStatus: Props['checkStatus'], verification: Verification = 'idle',
+) {
   if (!await checkStatus().catch(() => false)) return 'failed';
-  return error instanceof ApiError && error.status === 409 && error.code && refusedBeforeWrite.has(error.code)
-    ? 'review' : 'locked';
+  if (verification === 'absent') return 'review';
+  if (verification !== 'idle' || !(error instanceof ApiError)) return 'locked';
+  if (error instanceof SessionRejected) return 'review';
+  return error.status === 409 && error.code && refusedBeforeWrite.has(error.code) ? 'review' : 'locked';
+}
+
+export function canVerifyPrevious(target: RestockTarget, result: RelistResult | undefined, error: unknown) {
+  return target.status === 'UNPUBLISHED' && (
+    (result?.status === 'pending' && result.listingId === null)
+    || (error instanceof ApiError && error.status === 409 && error.code === 'REALIGN_INTENT_IN_FLIGHT')
+  );
+}
+
+// Verification never sends a relist. An expired session or an ambiguous
+// verification response cannot unlock the original request.
+export async function verifyPreviousRelist(target: RestockTarget): Promise<Verification> {
+  if (target.status !== 'UNPUBLISHED') return 'blocked';
+  try {
+    const result = await apiClient.post<{ status: string; listingId: string }>(
+      '/listing-publish', { restockOffer: target, verifyPrevious: true }, { retrySession: false },
+    );
+    return result?.status === 'verified-absent' && result.listingId === target.listingId ? 'absent' : 'blocked';
+  } catch (error) {
+    return error instanceof ApiError && error.status === 409 && error.code === 'RESTOCK_WAIT_FOR_VERIFICATION'
+      ? 'waiting' : 'blocked';
+  }
+}
+
+export function pendingRelistMessage(code: unknown): string {
+  let reason = 'The relist result is unknown.';
+  if (code === 'RESTOCK_STOCK_UNCONFIRMED') reason = 'ProductPipeline could not verify the stock update on eBay.';
+  if (code === 'RESTOCK_PUBLISH_UNCONFIRMED') reason = 'ProductPipeline could not confirm that eBay published the offer.';
+  if (code === 'RESTOCK_LIVE_UNCONFIRMED') reason = 'ProductPipeline could not verify the live listing, price and quantity.';
+  return reason + ' Check this SKU in Seller Hub. Do not relist it again while the result is uncertain.';
 }
 
 // The parent keys this card by all approved fields. A background refresh that
@@ -28,23 +65,39 @@ export async function checkRelistStatus(error: unknown, checkStatus: Props['chec
 const RelistOffer: React.FC<Props> = ({ target, checkStatus }) => {
   const [confirming, setConfirming] = useState(false);
   const [refresh, setRefresh] = useState<'idle' | 'checking' | 'failed'>('idle');
+  const [verification, setVerification] = useState<Verification>('idle');
+  const checking = useRef(false);
   const submitted = useRef(false);
   const relist = useMutation({
     retry: false,
-    mutationFn: () => apiClient.post<{ status: 'verified' | 'pending'; listingId: string | null }>(
+    mutationFn: () => apiClient.post<RelistResult>(
       '/listing-publish', { restockOffer: target }, { retrySession: false },
     ),
     onSuccess: () => { void checkStatus().catch(() => false); },
   });
-  const refreshStatus = async () => {
-    if (refresh === 'checking') return;
-    setRefresh('checking');
-    const next = await checkRelistStatus(relist.error, checkStatus);
-    setRefresh(next === 'failed' ? 'failed' : 'idle');
-    if (next === 'review') {
-      setConfirming(false);
-      submitted.current = false;
-      relist.reset();
+  const canVerify = verification !== 'absent' && canVerifyPrevious(target, relist.data, relist.error);
+  const refreshStatus = async (verify: boolean) => {
+    if (checking.current || (verify && !canVerify)) return;
+    checking.current = true;
+    try {
+      let outcome = verification;
+      if (verify) {
+        setRefresh('idle');
+        setVerification('checking');
+        outcome = await verifyPreviousRelist(target);
+        setVerification(outcome);
+        if (outcome !== 'absent') return;
+      }
+      setRefresh('checking');
+      const next = await checkRelistStatus(relist.error, checkStatus, outcome);
+      setRefresh(next === 'failed' ? 'failed' : 'idle');
+      if (next === 'review') {
+        setConfirming(false);
+        submitted.current = false;
+        relist.reset();
+      }
+    } finally {
+      checking.current = false;
     }
   };
   if (relist.isError || relist.isSuccess) {
@@ -54,13 +107,37 @@ const RelistOffer: React.FC<Props> = ({ target, checkStatus }) => {
       <Banner
         tone={verified ? 'success' : relist.isError ? 'critical' : 'warning'}
         title={verified ? 'Relisted on eBay' : 'Relist not confirmed'}
-        action={{ content: 'Check listing status', loading: refresh === 'checking', onAction: refreshStatus }}
+        action={{
+          content: 'Check listing status', loading: refresh === 'checking',
+          disabled: verification === 'checking', onAction: () => { void refreshStatus(false); },
+        }}
       >
         <Text as="p">
           {verified
             ? `eBay listing ${relist.data?.listingId} is live. The catalog may take a few minutes to update.`
-            : relist.error?.message ?? 'Check eBay before trying again. ProductPipeline will not repeat this request.'}
+            : relist.error instanceof ApiError ? relist.error.message
+              : pendingRelistMessage(relist.data?.status === 'pending' ? relist.data.code : undefined)}
         </Text>
+        {canVerify && (
+          <BlockStack gap="200">
+            <Text as="p">
+              {verification === 'waiting'
+                ? 'Relisting is still blocked. Check Seller Hub and wait at least 10 minutes from the initial attempt before verifying.'
+                : verification === 'blocked'
+                  ? 'Relisting is still blocked. Check this SKU in Seller Hub.'
+                  : 'After 10 minutes, verify the previous attempt without publishing. A new relist requires separate confirmation.'}
+            </Text>
+            <InlineStack>
+              <Button
+                loading={verification === 'checking'}
+                disabled={refresh === 'checking'}
+                onClick={() => { void refreshStatus(true); }}
+              >
+                Verify previous relist
+              </Button>
+            </InlineStack>
+          </BlockStack>
+        )}
         {refresh === 'failed' && (
           <Text as="p">Could not refresh the listing. Check the status again before continuing.</Text>
         )}
@@ -75,6 +152,9 @@ const RelistOffer: React.FC<Props> = ({ target, checkStatus }) => {
         <Text as="h2" variant="headingMd">
           {confirming ? 'Relist this item on eBay?' : 'Shopify has stock for a previous eBay offer'}
         </Text>
+        {verification === 'absent' && (
+          <Text as="p">eBay confirmed this offer is still unpublished. Review the details before relisting.</Text>
+        )}
         <Text as="p">
           {target.listingStatus === 'ENDED'
             ? `eBay listing ${target.listingId} ended.`
@@ -96,6 +176,7 @@ const RelistOffer: React.FC<Props> = ({ target, checkStatus }) => {
               <Button variant="primary" loading={relist.isPending} onClick={() => {
                 if (submitted.current) return;
                 submitted.current = true;
+                setVerification('idle');
                 relist.mutate();
               }}>
                 Confirm relist

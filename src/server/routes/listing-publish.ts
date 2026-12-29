@@ -283,7 +283,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
       }
       // Publish either an exact retained offer or an approved new draft.
       // Never turn an invalid request for a relist into a new listing.
-      if (req.body && Object.hasOwn(req.body, 'restockOffer')) {
+      if (req.body && (Object.hasOwn(req.body, 'restockOffer') || Object.hasOwn(req.body, 'verifyPrevious'))) {
         return await publishRetainedOffer({
           body: req.body, actorId: principal.actorId, argv: restockArgv, runStep, refreshCatalog,
         }, res);
