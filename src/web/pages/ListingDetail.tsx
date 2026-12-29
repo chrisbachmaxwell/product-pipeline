@@ -165,6 +165,7 @@ const ListingDetail: React.FC = () => {
   const publishReady = Boolean(
     currentCatalog?.lifecycleStatus === 'not_listed'
     && currentEditEligible
+    && !currentDraft?.specificsReview?.review.length
     && draftRevision
     && currentCatalog?.shopify,
   );
@@ -212,7 +213,7 @@ const ListingDetail: React.FC = () => {
     setPublishing(true);
     setPublishResult(null);
     try {
-      const result = await apiClient.post<{ status: string; listingId: string | null }>(
+      const result = await apiClient.post<{ status: string; listingId: string | null; specificsStatus: string }>(
         '/listing-publish',
         {
           catalogId: id,
@@ -220,7 +221,10 @@ const ListingDetail: React.FC = () => {
           revisionDigest: digestToPublish,
         },
       );
-      setPublishResult({ ok: true, listingId: result.listingId ?? null });
+      if (!result.listingId || result.specificsStatus !== 'verified') {
+        throw new Error('Check the listing and item specifics in Seller Hub before retrying.');
+      }
+      setPublishResult({ ok: true, listingId: result.listingId });
       // The server refreshed its catalog; poll the workspace until the new
       // listing shows up so the operator never has to reload by hand.
       for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -246,6 +250,8 @@ const ListingDetail: React.FC = () => {
         : null;
       const friendly = providerDetail
         ? `${providerDetail} The Item specifics panel below lists everything this category requires — fill the named field, save, and publish again.`
+        : code === 'CREATE_SPECIFICS_REVIEW'
+          ? 'Open Item specifics and resolve the flagged model or category details before publishing.'
         : spentDraft
         ? 'An earlier attempt used this draft. Choose “Update draft & publish again” to keep your edits,'
           + ' refresh Shopify values and check eBay again before publishing.'
@@ -563,6 +569,11 @@ const ListingDetail: React.FC = () => {
           </Banner>
         )}
 
+        {currentDraft?.specificsReview && currentDraft.specificsReview.review.length > 0 && (
+          <Banner tone="warning" title="Review item specifics before publishing">
+            <Text as="p">{currentDraft.specificsReview.review.join(' ')}</Text>
+          </Banner>
+        )}
         {publishResult && (
           <Banner
             tone={publishResult.ok ? 'success' : 'critical'}
@@ -575,8 +586,7 @@ const ListingDetail: React.FC = () => {
           >
             {publishResult.ok ? (
               <Text as="p">
-                Published — eBay listing {publishResult.listingId ?? ''} is live
-                and verified. This page is updating itself now.
+                Published — eBay listing {publishResult.listingId ?? ''} is live with verified item specifics.
               </Text>
             ) : (
               <Text as="p">{publishResult.message}</Text>

@@ -13,6 +13,7 @@ import {
   LISTING_DRAFT_SERVICE_TESTING,
   ListingDraftServiceError,
   createListingDraftService,
+  deriveListingDraftBasis, reviewCreateSpecifics,
   parseSaveListingDraftRequest,
 } from './listing-draft-service.js';
 
@@ -129,6 +130,47 @@ function databasePath(): string {
 }
 
 describe('local listing draft service', () => {
+  it.each(['shopify-user:1', 'publish-all'])('preserves the same approved category and unit data for %s', async actor => {
+    const sku = 'DSCRX100M5B-U123';
+    const current: ListingWorkspaceDto = {
+      ...workspace({ listed: false, title: 'Sony DSC-RX100 V Digital Camera *USED*', sku }),
+      shopifyContent: { variantSku: sku, brand: 'Sony', mpn: 'DSCRX100M5B', upc: '027242903371',
+        descriptionHtml: '<p>Includes</p><ul><li>Charger</li></ul>', imageUrls: [] },
+      listingDefaults: { categoryId: '31388', categoryName: 'Digital Cameras', conditionId: '3000',
+        conditionDescription: 'Excellent', fulfillmentPolicyId: '123', returnPolicyId: '456',
+        paymentPolicyId: '789', merchantLocationKey: 'main' },
+    };
+    const readSchema = async (categoryId: string) => ({
+      available: true, categoryId, aspects: ['Brand', 'Model', 'Features', 'Color', 'Charger Included', 'Series'].map(name =>
+        ({ name, required: name === 'Model', mode: 'FREE_TEXT' as const, values: [],
+          cardinality: name === 'Features' ? 'MULTI' as const : 'SINGLE' as const })),
+    });
+    const db = databasePath();
+    const service = createListingDraftService({ readSchema, readWorkspace: async () => current,
+      databasePath: () => db, writerInstanceReady: () => true });
+    const dto = await service.get(current.catalog.id, true);
+    expect(dto.specificsReview).toMatchObject({ modelId: 'dsc-rx100m5', review: [] });
+    const request = body({ sourceDigest: dto.base.sourceDigest, ebayDigest: dto.base.ebayDigest }, null);
+    const saved = await service.save(parseSaveListingDraftRequest({ ...request,
+      draft: { ...request.draft, condition: '4000', itemSpecifics: JSON.stringify({ Color: ['Operator value'] }) },
+    }), actor);
+    expect(saved.specificsReview?.changed).toBe(false);
+    const persisted = openListingControlStoreReadOnly({ databasePath: db, expectedScope: LISTING_DRAFT_SCOPE });
+    try {
+      const revision = persisted.getLatestRevision(dto.identity.shopifyVariantGid)!;
+      const proposed = Object.fromEntries(revision.fields.map(f => [f.field, f.proposedValue]));
+      expect(revision.identity.rawSku).toBe(sku);
+      expect(JSON.parse(proposed.item_specifics!)).toMatchObject({
+        'Charger Included': ['Yes'], Color: ['Operator value'], Series: ['Sony Cyber-shot'],
+        Features: expect.arrayContaining(['Wi-Fi']),
+      });
+      expect(proposed).toMatchObject({ condition: '4000', quantity: '1', price: dto.sections.listing.price.shopify });
+      expect(await reviewCreateSpecifics(deriveListingDraftBasis(current), revision, readSchema))
+        .toMatchObject({ changed: false, review: [] });
+      persisted.verifyIntegrity();
+    } finally { persisted.close(); }
+  });
+
   it('accepts only the nested semantic base and strict editable contract', () => {
     const digest = `sha256:${'a'.repeat(64)}`;
     expect(parseSaveListingDraftRequest(body({ sourceDigest: digest, ebayDigest: digest })).base)

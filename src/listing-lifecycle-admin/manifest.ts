@@ -661,6 +661,7 @@ export type LifecycleOutcome = Readonly<{
   observedListingId: string | null;
   observedOfferId: string | null;
   observedDigest: Digest;
+  specificsStatus?: 'verified' | 'mismatch' | 'unverified';
 }>;
 
 function workspaceRowDigest(workspace: ListingWorkspaceDto): Digest {
@@ -703,34 +704,101 @@ function captureBound(workspace: ListingWorkspaceDto, sku: string): boolean {
     && row.ebay.sku === sku;
 }
 
+/** Bind the returned IDs across reconciliation invocations. Before the
+ * publish response (and on historical attempts) only the approval is known. */
+export function createReadbackEvidence(
+  manifestDigest: Digest, listingId: string | null, offerId: string | null,
+): Digest {
+  return listingId === null ? manifestDigest
+    : sha256Digest({ kind: 'published_create', manifestDigest, listingId, offerId });
+}
+
+type Specifics = ListingCreateManifest['proposed']['aspects'];
+
+// eBay can reorder a multi-select field and add its own unrelated fields.
+// Require every approved name and the complete set of values for that name.
+// In particular, an inventory value cannot stand in for a missing GetItem
+// specific. Product identifiers and catalog suggestions are not readback.
+function matchesApprovedAspects(expected: Specifics, saved: Specifics): boolean {
+  const names = Object.keys(expected);
+  return names.length > 0 && names.every(name => {
+    const values = expected[name]!;
+    const actual = Object.hasOwn(saved, name) ? saved[name] : undefined;
+    return Array.isArray(actual) && values.length > 0 && actual.length === values.length
+      && values.every(value => actual.includes(value));
+  });
+}
+
+function verifyCreatedSpecifics(
+  workspace: ListingWorkspaceDto, approved: ListingCreateManifest,
+): NonNullable<LifecycleOutcome['specificsStatus']> {
+  const { catalog: row, evidence, ebayDetail: detail } = workspace;
+  const { identity, proposed } = approved;
+  const item = detail?.management.inventoryItem;
+  const offer = detail?.management.offer;
+  if (!detail || !item || !offer || !evidence.remoteReadPerformed
+    || detail.management.model !== 'inventory_offer' || detail.management.joinKey !== 'exact_raw_sku'
+    || !detail.management.exactBindings.inventoryItem || !detail.management.exactBindings.offer
+    || !detail.management.exactBindings.offerToListing
+    || detail.evidence.source !== 'ebay-trading-get-item+ebay-inventory-detail'
+    || !detail.evidence.complete || !detail.evidence.remoteReadPerformed || detail.evidence.externalWritesPerformed !== 0
+    || evidence.detailObservedAtUtc !== detail.evidence.observedAtUtc
+    || !(Date.parse(detail.evidence.observedAtUtc) >= Date.parse(evidence.catalogObservedAtUtc))
+    || detail.identity.sellerId !== identity.ebaySellerId || detail.identity.marketplaceId !== identity.ebayMarketplaceId
+    || detail.identity.shopifyProductId !== identity.shopifyProductGid
+    || detail.identity.shopifyVariantId !== identity.shopifyVariantGid
+    || detail.identity.listingId !== row.ebay.listingId || detail.identity.offerId !== row.ebay.offerId
+    || detail.identity.sku !== identity.rawSku || item.sku !== identity.rawSku || offer.sku !== identity.rawSku
+    || offer.offerId !== row.ebay.offerId || offer.marketplaceId !== identity.ebayMarketplaceId
+    || !detail.actual.lifecycle.active || !detail.management.lifecycleAligned
+    || offer.status !== 'PUBLISHED' || offer.listingStatus !== 'ACTIVE' || offer.listingOnHold === true
+    || detail.actual.category.primary.id !== proposed.categoryId || offer.primaryCategoryId !== proposed.categoryId
+    || !detail.actual.aspects || !item.aspects) return 'unverified';
+  return matchesApprovedAspects(proposed.aspects, detail.actual.aspects)
+    && matchesApprovedAspects(proposed.aspects, item.aspects) ? 'verified' : 'mismatch';
+}
+
 export function classifyCreateOutcome(input: {
   workspace: ListingWorkspaceDto;
   sku: string;
-  expectedListingId: string | null;
-  expectedDescriptionHtml: string | null;
+  /** Cleanup only checks for residue. A create always supplies both digests. */
+  approval: { derived: DerivedListingCreateManifest; reportedDigest: Digest } | null;
 }): LifecycleOutcome {
-  const { workspace } = input;
+  const { workspace, approval } = input;
   if (!captureBound(workspace, input.sku)) return outcome(workspace, 'unverified');
   const row = workspace.catalog;
-  if (row.lifecycleStatus === 'active'
-    && row.ebay.listingId !== null
-    && row.ebay.offerId !== null
-    && row.ebay.activeMatchCount === 1) {
-    if (input.expectedListingId !== null && row.ebay.listingId !== input.expectedListingId) {
+  if (approval) {
+    const { manifest, manifestDigest } = approval.derived;
+    if (manifest.identity.rawSku !== input.sku || row.shopify?.variantId !== manifest.identity.shopifyVariantGid
+      || row.shopify.productId !== manifest.identity.shopifyProductGid) return outcome(workspace, 'unverified');
+    // A returned listing ID rules out automatic residue cleanup and an
+    // absent-effect retry, even if eBay's catalog temporarily lags behind.
+    if (approval.reportedDigest !== manifestDigest && (row.lifecycleStatus !== 'active'
+      || createReadbackEvidence(manifestDigest, row.ebay.listingId, row.ebay.offerId) !== approval.reportedDigest)) {
       return outcome(workspace, 'unverified');
     }
-    if (workspace.ebayDetail === null) return outcome(workspace, 'unverified');
-    const rawDescription = workspace.ebayDetail.actual.content.descriptionHtml;
-    const normalizedRaw = rawDescription === null
-      ? null
-      : rawDescription.replace(/\r\n?/gu, '\n');
-    const normalizedExpected = input.expectedDescriptionHtml === null
-      ? null
-      : input.expectedDescriptionHtml.replace(/\r\n?/gu, '\n');
-    if (normalizedRaw !== normalizedExpected) {
+  }
+  if (row.lifecycleStatus === 'active') {
+    if (row.ebay.listingId === null || row.ebay.offerId === null || row.ebay.activeMatchCount !== 1
+      || row.ebay.offerCount !== 1 || row.ebay.inventoryItemCount !== 1 || row.ebay.unpublishedArtifactCount !== 0) {
       return outcome(workspace, 'unverified');
     }
-    return outcome(workspace, 'observed');
+    if (!approval) return outcome(workspace, 'observed'); // Blocks residue cleanup.
+    const { manifest } = approval.derived;
+    const specificsStatus = verifyCreatedSpecifics(workspace, manifest);
+    const description = workspace.ebayDetail?.actual.content.descriptionHtml;
+    const sameDescription = description?.replace(/\r\n?/gu, '\n') === manifest.proposed.description.replace(/\r\n?/gu, '\n');
+    const result = outcome(workspace, specificsStatus === 'verified' && sameDescription ? 'observed' : 'unverified');
+    return Object.freeze({
+      ...result,
+      specificsStatus,
+      observedDigest: sha256Digest({
+        row: result.observedDigest, specificsStatus,
+        observedAtUtc: workspace.evidence.detailObservedAtUtc,
+        listing: workspace.ebayDetail?.actual.aspects ?? null,
+        inventory: workspace.ebayDetail?.management.inventoryItem?.aspects ?? null,
+      }),
+    });
   }
   if (row.ebay.unpublishedArtifactCount > 0 || row.ebay.offerCount > 0) {
     return outcome(workspace, 'artifact');

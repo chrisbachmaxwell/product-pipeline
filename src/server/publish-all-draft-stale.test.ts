@@ -111,7 +111,7 @@ function harness(moves: (read: number) => boolean) {
     runStep: async (argv) => {
       steps.push([...argv]);
       if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
-      return { json: { status: 'created-and-reconciled', listingId: '147000000261' } };
+      return { json: { status: 'created-and-reconciled', specificsStatus: 'verified', listingId: '147000000261' } };
     },
     sleep: async () => undefined,
   };

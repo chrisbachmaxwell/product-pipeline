@@ -81,6 +81,8 @@ workspace row.
 
 ## Create ceremony (per action)
 
+See [verified item specifics](PHOTO_SPECIFICS.md) for category, identity and saved-value checks. Both create preflight and dispatch use the approved draft. A `CREATE_SPECIFICS_REVIEW` result requires review before any create. A later `CREATE_SPECIFICS_MISMATCH` or `CREATE_SPECIFICS_UNVERIFIED` can refer to an already live listing. Verify it in Seller Hub and reconcile the original attempt without another create.
+
 1. **Preflight** — derive and review the exact manifest:
 
    ```

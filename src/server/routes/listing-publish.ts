@@ -1,3 +1,4 @@
+import { needsSpecificsCheck, SPECIFICS_UNCONFIRMED } from '../publish-specifics.js';
 import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { openListingControlStoreReadOnly } from '../../listing-control-store/index.js';
@@ -354,6 +355,12 @@ export function createListingPublishRouter(dependencies: Readonly<{
         // UNPUBLISHED. Only a reconciled create with a listing id may report
         // success; anything else is surfaced as unresolved for recovery.
         const reconciled = status === 'dispatched-and-reconciled' || status === 'created-and-reconciled';
+        if (needsSpecificsCheck(dispatched.json) || (listingId !== null
+          && (!reconciled || !/^\d{1,19}$/.test(listingId) || dispatched.json.specificsStatus !== 'verified'))) {
+          void refreshCatalog().catch(() => undefined);
+          res.status(409).json({ error: SPECIFICS_UNCONFIRMED, code: 'PUBLISH_SPECIFICS_UNCONFIRMED' });
+          return;
+        }
         if (!reconciled || listingId === null) {
           const rawMessages = dispatched.json?.dispatchFailureEbayErrorMessages;
           const providerMessages = Array.isArray(rawMessages)
@@ -394,6 +401,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
           listingId,
           offerId,
           manifestDigest,
+          specificsStatus: 'verified',
           prerequisites: prerequisites ?? null,
         });
       } finally {

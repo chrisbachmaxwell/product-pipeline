@@ -8,6 +8,8 @@ const EBAY_INVENTORY_ORIGIN = 'https://api.ebay.com';
 const EBAY_TRADING_COMPATIBILITY_LEVEL = '1349';
 const MAX_RESPONSE_BYTES = 3 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 20_000;
+// Taxonomy itemToAspectCardinality MULTI permits 30 values per item specific.
+const MAX_ASPECT_VALUES = 30;
 // Preserve eBay's accepted description range while keeping a separate decoded-body safety bound.
 const MAX_DESCRIPTION_CHARACTERS = 500_000;
 const MAX_DESCRIPTION_UTF8_BYTES = 2_000_000;
@@ -620,7 +622,7 @@ function mergeAspectValues(
   for (const value of values) {
     if (!existing.includes(value)) existing.push(value);
   }
-  if (existing.length > 20) return fail('INVALID_RESPONSE');
+  if (existing.length > MAX_ASPECT_VALUES) return fail('INVALID_RESPONSE');
   target[name] = existing;
 }
 
@@ -637,7 +639,7 @@ function tradingAspects(...sources: unknown[]): Readonly<Record<string, readonly
       const row = record(raw);
       const name = presentString(row.Name, 128);
       ensureAspectName(name, names);
-      const values = boundedStringArray(row.Value, 20, 256);
+      const values = boundedStringArray(row.Value, MAX_ASPECT_VALUES, 256);
       if (values.length === 0) return fail('INVALID_RESPONSE');
       mergeAspectValues(result, name, values);
     }
@@ -657,7 +659,7 @@ function inventoryAspects(value: unknown): Readonly<Record<string, readonly stri
   for (const [name, rawValues] of entries) {
     const safeName = presentString(name, 128);
     ensureAspectName(safeName, names);
-    const values = boundedStringArray(rawValues, 20, 256);
+    const values = boundedStringArray(rawValues, MAX_ASPECT_VALUES, 256);
     if (values.length === 0) return fail('INVALID_RESPONSE');
     result[safeName] = Object.freeze(values);
   }

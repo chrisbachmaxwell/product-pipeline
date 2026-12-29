@@ -36,7 +36,7 @@ function dependencies(overrides: Partial<PublishAllDependencies>, saves: unknown
     runStep: async (argv) => {
       calls.push([...argv]);
       if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
-      return { json: { status: 'created-and-reconciled', listingId: '147000000001' } };
+      return { json: { status: 'created-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
     },
     sleep: async () => undefined,
     ...overrides,
@@ -135,7 +135,7 @@ describe('publish-all draft from an older identity (incident #169)', () => {
             ? { json: { code: 'CREATE_IDENTITY_MISMATCH' } }
             : { json: { status: 'preview', manifestDigest: MANIFEST } };
         }
-        return { json: { status: 'created-and-reconciled', listingId: '147000000001' } };
+        return { json: { status: 'created-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }, saves, calls));
     await run;
@@ -288,7 +288,7 @@ describe('publish-all stuck-create sweep', () => {
         progress.push(getPublishAllStatus());
         if (argv[1] === 'reconcile-create') return { json: { status: 'unresolved' } };
         if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
-        return { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+        return { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }, [], calls));
     await run;
@@ -470,7 +470,7 @@ describe('publish-all dispatch refused after a clean preflight (incident #172)',
         return dispatches === 1
           ? denied('LISTING_LIFECYCLE_DENIED')
           // The ceremony's real success status.
-          : { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+          : { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }, saves, calls));
     await run;
@@ -496,7 +496,7 @@ describe('publish-all dispatch refused after a clean preflight (incident #172)',
         }
         return argv.includes(REVISION)
           ? denied('CREATE_BASE_STALE')
-          : { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+          : { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }, saves, calls));
     await run;
@@ -673,7 +673,7 @@ describe('publish-all title over eBay\'s 80 characters (incident #180)', () => {
             ? { json: { status: 'preview', manifestDigest: MANIFEST } }
             : { json: { status: 'denied', code: 'CREATE_REQUIRED_FIELD_MISSING', field: 'title' } };
         }
-        return { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+        return { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }, saves, calls), LONG);
     const { run } = startPublishAllRun('test', refusingSaves(base, 2));
@@ -699,7 +699,7 @@ describe('publish-all title over eBay\'s 80 characters (incident #180)', () => {
             ? { json: { status: 'denied', code: 'CREATE_BASE_STALE' } }
             : { json: { status: 'preview', manifestDigest: MANIFEST } };
         }
-        return { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+        return { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }, saves, calls), LONG);
     const { run } = startPublishAllRun('test', base);
@@ -730,7 +730,7 @@ describe('publish-all title over eBay\'s 80 characters (incident #180)', () => {
             ? { json: { status: 'preview', manifestDigest: MANIFEST } }
             : { json: { status: 'denied', code: 'CREATE_REQUIRED_FIELD_MISSING', field: 'title' } };
         }
-        return { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+        return { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }, saves, calls), SHORT), 1));
     await run;
@@ -810,7 +810,7 @@ describe('publish-all draft without images (incident #186)', () => {
         ? { json: { status: 'preview', manifestDigest: MANIFEST } }
         : { json: { status: 'denied', code: 'CREATE_REQUIRED_FIELD_MISSING', field: 'images' } };
     }
-    return { json: { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+    return { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
   };
 
   it('refreshes a stored revision that predates the store photos, then publishes it', async () => {
@@ -914,7 +914,7 @@ describe('publish-all eBay server error on create (incident #212)', () => {
         if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
         return argv.includes(REVISION)
           ? serverError
-          : { json: { status: 'dispatched-and-reconciled', listingId: '147000000212' } };
+          : { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000212' } };
       },
     }, saves, calls));
     await run;
@@ -998,7 +998,7 @@ describe('publish-all eBay server error on create (incident #212)', () => {
         if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
         return argv.includes(REVISION)
           ? { json: { command: 'dispatch-create', status: 'denied', code: 'CREATE_INTENT_ALREADY_RECORDED' } }
-          : { json: { status: 'dispatched-and-reconciled', listingId: '147000000213' } };
+          : { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000213' } };
       },
     }, saves, calls));
     await run;
@@ -1066,7 +1066,7 @@ describe('publish-all item specific eBay names at publish (incident #235)', () =
         if (argv[1] === 'preflight-create') return { json: { status: 'preview', manifestDigest: MANIFEST } };
         return argv.includes(REVISION)
           ? refusal
-          : { json: { status: 'dispatched-and-reconciled', listingId: '147000000235' } };
+          : { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000235' } };
       },
     }, saves, calls));
     await run;
@@ -1155,7 +1155,7 @@ describe('publish-all item specific eBay names at publish (incident #235)', () =
         dispatches += 1;
         return dispatches === 1
           ? refusal
-          : { json: { status: 'dispatched-and-reconciled', listingId: `14700000023${dispatches}` } };
+          : { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: `14700000023${dispatches}` } };
       },
     }, saves, calls));
     await run;
@@ -1244,7 +1244,7 @@ describe('publish-all eBay availability lag on publish (incident #254)', () => {
         if (argv[1] === 'dispatch-create') {
           return argv.includes(REVISION)
             ? availabilityLag
-            : { json: { status: 'dispatched-and-reconciled', listingId: '147000000254' } };
+            : { json: { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000254' } };
         }
         return cleanupStep(argv);
       },

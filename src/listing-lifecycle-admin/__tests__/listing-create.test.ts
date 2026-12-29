@@ -37,6 +37,7 @@ import {
   MAX_INVENTORY_PRODUCT_DESCRIPTION_LENGTH,
 } from '../manifest.js';
 import * as createManifest from '../manifest.js';
+import * as draftService from '../../server/listing-draft-service.js';
 import { renderListingDescription } from '../../server/listing-description-template.js';
 import {
   buildListingLifecycleAdminProgram,
@@ -164,7 +165,7 @@ ListingWorkspaceDto {
           imageUrls: [IMAGE_URL] },
         category: { primary: { id: '3323', name: 'Lenses' }, secondary: null, storeCategories: [] },
         condition: { id: '3000', name: 'Used', description: 'Excellent glass', descriptors: [] },
-        aspects: { Brand: ['Canon'] },
+        aspects: { Brand: ['Canon'], Type: ['Camera Lens'] },
         identifiers: { brand: 'Canon', mpn: null, upc: [], ean: [], isbn: [], epid: null },
         commerce: { price: { value: '149.95', currency: 'USD' }, totalQuantity: 2, soldQuantity: 0,
           availableQuantity: 2, availableQuantityBasis: 'reported', bestOfferEnabled: false },
@@ -178,7 +179,7 @@ ListingWorkspaceDto {
           offer: true, offerToListing: true }, lifecycleAligned: true,
         inventoryItem: { sku: SKU, content: { title: 'Canon EF 24-70mm f/2.8L',
           descriptionHtml: null, imageUrls: [IMAGE_URL] }, condition: { id: '3000', name: 'Used',
-          description: 'Excellent glass', descriptors: [] }, aspects: {},
+          description: 'Excellent glass', descriptors: [] }, aspects: { Brand: ['Canon'], Type: ['Camera Lens'] },
           identifiers: { brand: 'Canon', mpn: null, upc: [], ean: [], isbn: [], epid: null },
           shipToLocationQuantity: 2 },
         offer: { offerId: OFFER_ID, sku: SKU, marketplaceId: 'EBAY_US', status: 'PUBLISHED',
@@ -258,7 +259,7 @@ const DEFAULT_DRAFT: DraftValues = {
   merchantLocation: 'warehouse-1',
 };
 
-type RunOptions = Pick<ListingLifecycleAdminDependencies, 'now' | 'openMigration'>;
+type RunOptions = Pick<ListingLifecycleAdminDependencies, 'now' | 'openMigration' | 'readCreatedWorkspace'>;
 
 type World = {
   draftDatabasePath: string;
@@ -516,6 +517,7 @@ describe('listing-lifecycle operator CLI — create', () => {
     expect(dispatched).toMatchObject({
       command: 'dispatch-create',
       status: 'dispatched-and-reconciled',
+      specificsStatus: 'verified',
       effect: 'created_state_observed',
       resolution: 'resolved_existing',
       providerDispatchReported: true,
@@ -754,6 +756,140 @@ describe('listing-lifecycle operator CLI — create', () => {
     expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toBeNull();
   });
 
+  it('blocks a new conflict at preflight and changed specifics at dispatch before writing', async () => {
+    const world = await createWorld();
+    const target = targetArguments(world.revision.revisionDigest);
+    await world.run(establishArguments(world));
+    await world.run(['preflight-create', ...target]);
+    const manifestDigest = lastJson(world.stdout).manifestDigest as string;
+    const review = vi.spyOn(draftService, 'reviewCreateSpecifics')
+      .mockResolvedValueOnce({ modelId: null, review: ['Different mount'], notes: [], changed: true })
+      .mockResolvedValueOnce({ modelId: null, review: [], notes: [], changed: true });
+    try {
+      await world.run(['preflight-create', ...target]);
+      expect(lastJson(world.stderr)).toMatchObject({ command: 'preflight-create', code: 'CREATE_SPECIFICS_REVIEW' });
+      await world.run(['dispatch-create', ...target, '--manifest-digest', manifestDigest,
+        '--migration-store', world.migrationDatabasePath]);
+      expect(lastJson(world.stderr)).toMatchObject({ command: 'dispatch-create', code: 'CREATE_BASE_STALE' });
+      expect(review).toHaveBeenCalledTimes(2);
+      expect(world.adapterCalls).toHaveLength(0);
+    } finally { review.mockRestore(); }
+  });
+
+  it('requires exact live and inventory specifics, then verifies the original receipt without another write', async () => {
+    const approved = { Brand: ['Canon'], Features: ['Weather Sealed', 'Image Stabilization'], Type: ['Camera Lens'] };
+    const world = await createWorld({ itemSpecifics: JSON.stringify(approved) });
+    const target = targetArguments(world.revision.revisionDigest);
+    const ledger = ['--migration-store', world.migrationDatabasePath];
+    await world.run(establishArguments(world));
+    await world.run(['preflight-create', ...target]);
+    const manifestDigest = lastJson(world.stdout).manifestDigest as string;
+    const exact = listedWorkspace();
+    const detail = exact.ebayDetail!;
+    const saved = { ...approved, Features: [...approved.Features].reverse() };
+    const item = { ...detail.management.inventoryItem!, aspects: saved };
+    const observed = {
+      ...exact, ebayDetail: { ...detail,
+        actual: { ...detail.actual, aspects: saved },
+        management: { ...detail.management, inventoryItem: item },
+      },
+    };
+
+    // eBay accepted all three writes, yet GetItem omitted the multiselect.
+    await world.run(['dispatch-create', ...target, '--manifest-digest', manifestDigest, ...ledger], {
+      readCreatedWorkspace: async () => ({
+        ...observed, ebayDetail: { ...observed.ebayDetail, actual: detail.actual },
+      }),
+    });
+    const sent = lastJson(world.stdout);
+    expect(sent).toMatchObject({
+      providerDispatchReported: true, listingId: LISTING_ID, status: 'dispatched-unresolved',
+      specificsStatus: 'mismatch', unresolvedCode: 'CREATE_SPECIFICS_MISMATCH', resolution: null,
+    });
+    expect(world.exitCodes.at(-1)).toBe(1);
+    const reconcile = ['reconcile', '--action', 'create', ...target, ...ledger,
+      '--job-id', sent.jobId as string, '--attempt-id', sent.attemptId as string];
+    const check = async (dto: ListingWorkspaceDto) => {
+      world.setWorkspace(dto);
+      await world.run([...reconcile, '--accept-absent']);
+      expect(lastJson(world.stdout)).toMatchObject({
+        status: 'unresolved', effect: 'unverified', resolution: null, externalWritesPerformed: 0,
+      });
+      expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toMatchObject({ jobId: sent.jobId });
+      return lastJson(world.stdout);
+    };
+    // Even explicit acceptance cannot release a known publish receipt as
+    // absent or as a removable unpublished artifact during propagation lag.
+    for (const dto of [notListedWorkspace(), offerPendingWorkspace()]) {
+      expect(await check(dto)).toMatchObject({ unresolvedCode: 'CREATE_STATE_UNVERIFIED' });
+    }
+    // Another listing can have the same SKU, description, and specifics.
+    const another = JSON.parse(JSON.stringify(observed)
+      .replaceAll(LISTING_ID, '147600000002').replaceAll(OFFER_ID, '558800112234')) as ListingWorkspaceDto;
+    expect(await check(another)).toMatchObject({ unresolvedCode: 'CREATE_STATE_UNVERIFIED' });
+    expect(await check({ ...observed, ebayDetail: null })).toMatchObject({
+      unresolvedCode: 'CREATE_SPECIFICS_UNVERIFIED', specificsStatus: 'unverified',
+    });
+    // A matching GetItem alone is insufficient when the inventory item
+    // contains an extra or changed value on one approved key.
+    for (const Features of [['Unverified provider text'], [...approved.Features, 'Extra']]) {
+      expect(await check({ ...observed, ebayDetail: { ...observed.ebayDetail, management: {
+        ...observed.ebayDetail.management, inventoryItem: { ...item, aspects: { ...saved, Features } },
+      } } })).toMatchObject({ unresolvedCode: 'CREATE_SPECIFICS_MISMATCH' });
+    }
+    expect(world.stdout.join('')).not.toContain('Unverified provider text');
+    world.setWorkspace(observed);
+    await world.run(reconcile);
+    expect(lastJson(world.stdout)).toMatchObject({
+      status: 'reconciled', resolution: 'resolved_existing', specificsStatus: 'verified', externalWritesPerformed: 0,
+    });
+    expect(world.adapterCalls).toEqual(['putInventoryItem', 'createOffer', 'publishOffer']);
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toBeNull();
+    const store = openMigrationStoreReadOnly({ databasePath: world.migrationDatabasePath, expectedScope: MIGRATION_SCOPE });
+    try {
+      expect(store.getCreateReadbackEvidence(sent.jobId as string)).not.toBe(manifestDigest);
+      expect(store.getCounts()).toMatchObject({ attempt_resolutions: 1 });
+      expect(store.verifyAuditChain()).toMatchObject({ valid: true });
+    } finally { store.close(); }
+  });
+
+  it('never treats a readback timeout as a failed write, successful publish or cleanup authorization', async () => {
+    const world = await createWorld();
+    const target = targetArguments(world.revision.revisionDigest);
+    const ledger = ['--migration-store', world.migrationDatabasePath];
+    await world.run(establishArguments(world));
+    await world.run(['preflight-create', ...target]);
+    const manifestDigest = lastJson(world.stdout).manifestDigest as string;
+    await world.run(['dispatch-create', ...target, '--manifest-digest', manifestDigest, ...ledger], {
+      readCreatedWorkspace: async () => { throw new Error('private response'); },
+    });
+    expect(lastJson(world.stdout)).toMatchObject({
+      status: 'dispatched-unresolved', listingId: LISTING_ID, providerDispatchReported: true,
+      resolution: null, specificsStatus: 'unverified', unresolvedCode: 'CREATE_STATE_UNVERIFIED',
+    });
+    expect(world.stdout.join('')).not.toContain('private response');
+    expect(world.stderr).toEqual([]);
+    expect(world.exitCodes.at(-1)).toBe(1);
+    expect(world.adapterCalls).toEqual(['putInventoryItem', 'createOffer', 'publishOffer']);
+  });
+
+  it('will not use stale, inactive, cross-market or different-category specifics as live proof', async () => {
+    const world = await createWorld();
+    const derived = deriveListingCreateManifest(world.revision);
+    const workspace = listedWorkspace();
+    const detail = workspace.ebayDetail!;
+    for (const ebayDetail of [
+      { ...detail, evidence: { ...detail.evidence, observedAtUtc: '2020-01-01T00:00:00.000Z' } },
+      { ...detail, management: { ...detail.management, lifecycleAligned: false } },
+      { ...detail, management: { ...detail.management, offer: { ...detail.management.offer!, marketplaceId: 'EBAY_GB' } } },
+      { ...detail, management: { ...detail.management, offer: { ...detail.management.offer!, primaryCategoryId: '123' } } },
+    ]) {
+      expect(classifyCreateOutcome({
+        workspace: { ...workspace, ebayDetail }, sku: SKU, approval: { derived, reportedDigest: derived.manifestDigest },
+      })).toMatchObject({ kind: 'unverified', specificsStatus: 'unverified' });
+    }
+  });
+
   it('fails closed for unsupported templates and requires exact raw HTML after create', async () => {
     const world = await createWorld();
     await world.run(['preflight-create', ...targetArguments(world.revision.revisionDigest),
@@ -772,14 +908,12 @@ describe('listing-lifecycle operator CLI — create', () => {
     expect(classifyCreateOutcome({
       workspace: listedWorkspace(exactHtml.replace(/\n/gu, '\r\n')),
       sku: SKU,
-      expectedListingId: LISTING_ID,
-      expectedDescriptionHtml: exactHtml,
+      approval: { derived: templated, reportedDigest: templated.manifestDigest },
     }).kind).toBe('observed');
     expect(classifyCreateOutcome({
       workspace: listedWorkspace(`${exactHtml} `),
       sku: SKU,
-      expectedListingId: LISTING_ID,
-      expectedDescriptionHtml: exactHtml,
+      approval: { derived: templated, reportedDigest: templated.manifestDigest },
     }).kind).toBe('unverified');
   });
 

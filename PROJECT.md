@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-29: Verify photographic item specifics before and after publication
+
+The shared new-listing draft path checks exact identity against 31 reviewed camera, kit, lens and battery records. The full eBay category schema filters required and recommended additions. Explicit unit facts and operator values take priority. Publish All stops guessing missing fields. Both create paths require a fresh listing and Inventory item comparison before reporting success. Added a [read-only backfill preview](docs/PHOTO_SPECIFICS.md), operator guidance and regression fixtures. No backfill was applied.
+
 ### 2026-12-29: Confirm a changed price when relisting a return
 
 When the previous unpublished offer still has an old eBay price, Listings shows both amounts and lets the operator choose **Use Shopify price and relist**. A separate confirmation authorizes that one price change and relist. The CLI rechecks the exact offer, stock, price and seller policies, verifies the new price before publishing and checks the live result. Scheduled restocks still stop on a mismatch. See [relisting steps](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns).

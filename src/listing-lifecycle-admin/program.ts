@@ -39,16 +39,20 @@ import {
 import { LISTING_DRAFT_SCOPE } from '../listing-control-config.js';
 import {
   deriveListingDraftBasis,
+  reviewCreateSpecifics,
   ListingDraftServiceError,
   type ListingDraftBasis,
 } from '../server/listing-draft-service.js';
-import { readListingWorkspace } from '../server/listing-workspace-reader.js';
+import { createListingWorkspaceReader, readListingWorkspace } from '../server/listing-workspace-reader.js';
+import { captureLiveListingCatalog, getRuntimeEbayReadToken } from '../server/live-listing-catalog-source.js';
+import { createEnrichedListingDetailReader } from '../server/enriched-listing-detail.js';
 import type { ListingWorkspaceDto } from '../server/listing-workspace-reader.js';
 import {
   applyListingCreateDescriptionTemplate,
   assertFreshBasisMatchesCreateRevision,
   buildListingCreatePayloads,
   classifyCreateOutcome,
+  createReadbackEvidence,
   classifyEndOutcome,
   deriveLegacyListingCreateManifest,
   deriveListingCreateManifest,
@@ -113,6 +117,7 @@ const defaultIo: ListingLifecycleAdminIo = {
 
 export type ListingLifecycleAdminDependencies = Readonly<{
   readWorkspace?: (catalogId: string) => Promise<ListingWorkspaceDto>;
+  readCreatedWorkspace?: (catalogId: string) => Promise<ListingWorkspaceDto>;
   draftDatabasePath?: () => string | undefined;
   openDraftStoreReadOnly?: typeof openListingControlStoreReadOnly;
   openMigration?: typeof openMigrationStore;
@@ -365,6 +370,9 @@ async function deriveCreateTarget(
   );
   const baseManifest = deriveListingCreateManifest(revision);
   assertFreshBasisMatchesCreateRevision({ revision, freshBasis: basis });
+  const specifics = await reviewCreateSpecifics(basis, revision);
+  if (specifics?.review.length) deny('CREATE_SPECIFICS_REVIEW');
+  if (specifics?.changed) deny('CREATE_BASE_STALE');
   const derived = createManifestWithTemplate(baseManifest, revision, options.descriptionTemplate);
   const descriptionTemplate: DerivedCreateTarget['descriptionTemplate'] =
     options.descriptionTemplate === undefined ? null : {
@@ -509,8 +517,16 @@ async function runLifecycleReconciliation(input: {
   outcome: LifecycleOutcome;
 }> {
   const startedAtUtc = input.clock();
-  const freshDto = await input.readWorkspace(input.catalogId);
-  const outcome = input.classify(freshDto);
+  // A transport failure after a possible publish must remain an uncertain
+  // observation. Never report it as a dispatch refusal or a removable draft.
+  const freshDto = await input.readWorkspace(input.catalogId).catch(error => {
+    if (input.responsibility !== 'listingCreate') throw error;
+    return null;
+  });
+  const outcome: LifecycleOutcome = freshDto ? input.classify(freshDto) : {
+    kind: 'unverified', observedListingId: null, observedOfferId: null,
+    observedDigest: sha256Digest({ kind: 'create_readback_unavailable', startedAtUtc }),
+  };
   const completedAtUtc = input.clock();
   const runId = `listing-lifecycle-run:${input.uuid()}`;
   const resultDigest = sha256Digest({
@@ -525,8 +541,9 @@ async function runLifecycleReconciliation(input: {
   const resolvable = outcome.kind === 'observed'
     || (outcome.kind === 'absent' && input.resolveAbsent);
   const effect = effectLabel(input.responsibility, outcome.kind);
-  const unresolvedCode = resolvable
-    ? null
+  const unresolvedCode = resolvable ? null
+    : outcome.specificsStatus === 'mismatch' ? 'CREATE_SPECIFICS_MISMATCH'
+    : outcome.specificsStatus === 'unverified' ? 'CREATE_SPECIFICS_UNVERIFIED'
     : unresolvedExceptionCode(input.responsibility, outcome.kind);
   const exceptions = unresolvedCode === null ? [] : [{
     exceptionId: `listing-lifecycle-exception:${input.uuid()}`,
@@ -880,6 +897,14 @@ export function buildListingLifecycleAdminProgram(
 ): Command {
   const io = dependencies.io ?? defaultIo;
   const readWorkspace = dependencies.readWorkspace ?? readListingWorkspace;
+  // Neither the editor's persisted census nor its ten-minute GetItem cache
+  // can verify a write which happened after those snapshots were taken.
+  const readCreatedWorkspace = dependencies.readCreatedWorkspace ?? dependencies.readWorkspace
+    ?? createListingWorkspaceReader({
+      getSnapshot: captureLiveListingCatalog,
+      getEbayAccessToken: getRuntimeEbayReadToken,
+      readEbayDetail: createEnrichedListingDetailReader(),
+    });
   const draftDatabasePath = dependencies.draftDatabasePath
     ?? (() => process.env.LISTING_CONTROL_DATABASE_PATH);
   const openDraftStoreReadOnly = dependencies.openDraftStoreReadOnly
@@ -1144,12 +1169,13 @@ export function buildListingLifecycleAdminProgram(
               : null;
           }
 
+          const reportedDigest = createReadbackEvidence(target.derived.manifestDigest, listingId, offerId);
           const requiredAtUtc = clock();
           store.requirePostDispatchReconciliation({
             jobId: ceremony.jobId,
             attemptId: ceremony.attemptId,
             occurredAtUtc: requiredAtUtc,
-            evidenceDigest: target.derived.manifestDigest,
+            evidenceDigest: reportedDigest,
             audit: {
               eventId: `job:${ceremony.jobId}:reconciliation-required`,
               occurredAtUtc: requiredAtUtc,
@@ -1163,7 +1189,7 @@ export function buildListingLifecycleAdminProgram(
             targetIdentityKey: ceremony.targetIdentityKey,
             jobId: ceremony.jobId,
             attemptId: ceremony.attemptId,
-            readWorkspace,
+            readWorkspace: readCreatedWorkspace,
             catalogId: options.catalogId,
             clock,
             uuid,
@@ -1173,8 +1199,7 @@ export function buildListingLifecycleAdminProgram(
               const outcome = classifyCreateOutcome({
                 workspace,
                 sku,
-                expectedListingId: listingId,
-                expectedDescriptionHtml: target.derived.manifest.proposed.description,
+                approval: { derived: target.derived, reportedDigest },
               });
               // L40 root cause. `classifyCreateOutcome` reads
               // `observedOfferId` from the live capture, and
@@ -1249,6 +1274,7 @@ export function buildListingLifecycleAdminProgram(
                 }
               : {}),
             effect: reconciliation.effect,
+            specificsStatus: reconciliation.outcome.specificsStatus ?? 'unverified',
             resolution: reconciliation.resolution,
             unresolvedCode: reconciliation.unresolvedCode,
             reconciliationRunId: reconciliation.runId,
@@ -1540,13 +1566,14 @@ export function buildListingLifecycleAdminProgram(
                 audit: { eventId: `job:${options.jobId}:reconciliation-required`, occurredAtUtc },
               });
             }
-            const expectedDescriptionHtml = derived.manifest.proposed.description;
-            classify = (workspace) => classifyCreateOutcome({
-              workspace,
-              sku: options.sku,
-              expectedListingId: null,
-              expectedDescriptionHtml,
-            });
+            // Interrupted creates have no receipt. A resolved source may
+            // separately be checked for a superseded orphan (L66). Pending
+            // attempts with a receipt must prove the same provider IDs.
+            const reportedDigest = job.state === 'reconciliation_required'
+              ? store.getCreateReadbackEvidence(job.jobId) : manifestDigest;
+            if (!reportedDigest) return deny('CREATE_ATTEMPT_MISMATCH');
+            const approval = { derived, reportedDigest };
+            classify = (workspace) => classifyCreateOutcome({ workspace, sku: options.sku, approval });
           } else {
             if (typeof options.listingId !== 'string'
               || typeof options.manifestDigest !== 'string'
@@ -1577,7 +1604,7 @@ export function buildListingLifecycleAdminProgram(
             targetIdentityKey,
             jobId: options.jobId,
             attemptId: options.attemptId,
-            readWorkspace,
+            readWorkspace: options.action === 'create' ? readCreatedWorkspace : readWorkspace,
             catalogId: options.catalogId,
             clock,
             uuid,
@@ -1593,6 +1620,7 @@ export function buildListingLifecycleAdminProgram(
             jobId: options.jobId,
             attemptId: options.attemptId,
             effect: reconciliation.effect,
+            ...(options.action === 'create' ? { specificsStatus: reconciliation.outcome.specificsStatus ?? 'unverified' } : {}),
             resolution: reconciliation.resolution,
             unresolvedCode: reconciliation.unresolvedCode,
             offerId: reconciliation.outcome.observedOfferId,
@@ -1737,8 +1765,7 @@ export function buildListingLifecycleAdminProgram(
         const residueOutcome = classifyCreateOutcome({
           workspace: workspaceDto,
           sku: options.sku,
-          expectedListingId: null,
-          expectedDescriptionHtml: null,
+          approval: null,
         });
         if (residueOutcome.kind !== 'artifact'
           || (residueOutcome.observedOfferId !== null
@@ -1862,8 +1889,7 @@ export function buildListingLifecycleAdminProgram(
           const outcome = classifyCreateOutcome({
             workspace: freshDto,
             sku: options.sku,
-            expectedListingId: null,
-            expectedDescriptionHtml: null,
+            approval: null,
           });
           const recoveryResult = recordResidueRemovalReconciliation({
             store,
@@ -2049,8 +2075,7 @@ export function buildListingLifecycleAdminProgram(
           const outcome = classifyCreateOutcome({
             workspace: freshDto,
             sku: options.sku,
-            expectedListingId: null,
-            expectedDescriptionHtml: null,
+            approval: null,
           });
           const collectionOnlyInventoryGhost = options.offerId === 'none'
             && outcome.kind === 'artifact'
@@ -2461,8 +2486,7 @@ export function buildListingLifecycleAdminProgram(
           const outcome = classifyCreateOutcome({
             workspace: freshDto,
             sku: options.sku,
-            expectedListingId: null,
-            expectedDescriptionHtml: null,
+            approval: null,
           });
           const recoveryResult = recordOrphanRemovalReconciliation({
             store,
@@ -2605,8 +2629,7 @@ export function buildListingLifecycleAdminProgram(
           const outcome = classifyCreateOutcome({
             workspace: freshDto,
             sku: options.sku,
-            expectedListingId: null,
-            expectedDescriptionHtml: null,
+            approval: null,
           });
           let recoveryResult:
             | ReturnType<typeof recordOrphanRemovalReconciliation>

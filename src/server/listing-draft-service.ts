@@ -1,3 +1,4 @@
+import { reviewNewListing, type SchemaReader, type SpecificsSummary } from './photo-specifics-review.js';
 import { randomUUID } from 'node:crypto';
 import { isAllowlistedListingHtml, sanitizeListingHtml } from '../shared/listing-html.js';
 import { deriveCameraAspects, deriveLensAspects } from './camera-aspect-derivation.js';
@@ -60,6 +61,7 @@ export type ListingDraftField = Readonly<{
 }>;
 
 export type ListingDraftDto = Readonly<{
+  specificsReview?: SpecificsSummary;
   schemaVersion: 1;
   mode: 'local_draft_only';
   catalogId: string;
@@ -534,15 +536,11 @@ function eligibleBasis(workspace: ListingWorkspaceDto): Basis {
     images: workspace.shopifyContent && workspace.shopifyContent.imageUrls.length > 0
       ? json([...workspace.shopifyContent.imageUrls])
       : null,
-    // eBay requires Brand and Model for most categories. Brand comes from the
-    // Shopify vendor and MPN from the SKU (see shopify-product-content.ts);
-    // MODEL IS DELIBERATELY ABSENT — the catalog has no structured field for
-    // it, it exists only inside free-text titles, and guessing it would put
-    // "STE2" or "ILCE7M3/B" in front of buyers where the searched model is
-    // "ST-E2" or "a7 III". It stays an operator field until a Shopify
-    // metafield carries it. canonicalJson sorts keys, which the create
-    // manifest requires.
-    item_specifics: shopifyAspects(workspace.shopifyContent, shopify.title),
+    // New listing specifics are prepared for the actual chosen category,
+    // then recorded in the approved revision. Existing listing defaults and
+    // historical source comparisons remain independent of model changes.
+    item_specifics: notListed && workspace.shopifyContent !== undefined
+      ? null : shopifyAspects(workspace.shopifyContent, shopify.title),
     identifiers: shopifyIdentifiers(workspace.shopifyContent),
     fulfillment_policy: defaults?.fulfillmentPolicyId ?? null,
     payment_policy: defaults?.paymentPolicyId ?? null,
@@ -662,10 +660,12 @@ function dto(
   basis: Basis,
   revision: ListingRevision | null,
   saveDraft: boolean,
+  prepared?: Awaited<ReturnType<typeof reviewNewListing>>,
 ): ListingDraftDto {
   return Object.freeze({
     schemaVersion: 1 as const, mode: 'local_draft_only' as const,
     catalogId: basis.workspace.catalog.id, identity: basis.identity,
+    ...(prepared ? { specificsReview: prepared.summary } : {}),
     base: Object.freeze({
       catalogObservedAtUtc: basis.workspace.evidence.catalogObservedAtUtc,
       detailObservedAtUtc: basis.workspace.evidence.detailObservedAtUtc,
@@ -685,7 +685,9 @@ function dto(
       }),
       content: Object.freeze({
         description: leaf(basis, revision, 'description'), images: leaf(basis, revision, 'images'),
-        itemSpecifics: leaf(basis, revision, 'item_specifics'),
+        itemSpecifics: prepared ? {
+          ...leaf(basis, revision, 'item_specifics'), shopify: prepared.value,
+        } : leaf(basis, revision, 'item_specifics'),
         identifiers: leaf(basis, revision, 'identifiers'),
       }),
       delivery: Object.freeze({
@@ -714,7 +716,20 @@ export function deriveListingDraftBasis(workspaceDto: ListingWorkspaceDto): List
   return eligibleBasis(workspaceDto);
 }
 
+export async function reviewCreateSpecifics(basis: ListingDraftBasis, revision: ListingRevision,
+  readSchema?: SchemaReader) {
+  return (await reviewRevision(basis, revision, readSchema))?.summary;
+}
+
+function reviewRevision(basis: ListingDraftBasis, revision: ListingRevision | null, readSchema?: SchemaReader) {
+  return reviewNewListing(basis, {
+    title: currentDraft(revision, 'title'), category: currentDraft(revision, 'category'),
+    item_specifics: currentDraft(revision, 'item_specifics'),
+  }, revision?.fields.find(f => f.field === 'item_specifics')?.proposedValue ?? null, readSchema);
+}
+
 export type ListingDraftServiceDependencies = Readonly<{
+  readSchema?: SchemaReader;
   readWorkspace?: (catalogId: string) => Promise<ListingWorkspaceDto>;
   databasePath?: () => string | undefined;
   openReadOnly?: typeof openListingControlStoreReadOnly;
@@ -766,11 +781,11 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
         preflight();
         const basis = eligibleBasis(await readWorkspace(catalogId));
         const store = openReadOnly({ databasePath: path(), expectedScope: LISTING_DRAFT_SCOPE });
-        try {
-          return dto(basis, store.getLatestRevision(basis.identity.shopifyVariantGid),
-            saveAuthorized && writerInstanceReady());
-        }
+        let revision: ListingRevision | null;
+        try { revision = store.getLatestRevision(basis.identity.shopifyVariantGid); }
         finally { store.close(); }
+        const prepared = await reviewRevision(basis, revision, dependencies.readSchema);
+        return dto(basis, revision, saveAuthorized && writerInstanceReady(), prepared);
       } catch (error) { return translate(error); }
     },
 
@@ -783,6 +798,10 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
           || request.base.ebayDigest !== basis.ebayDigest) {
           throw new ListingDraftServiceError('LISTING_DRAFT_STALE');
         }
+        const prepared = await reviewNewListing(basis, {
+          title: request.draft.title, category: request.draft.category,
+          item_specifics: request.draft.itemSpecifics,
+        }, request.draft.itemSpecifics, dependencies.readSchema);
         const store = openWritable({ databasePath: path(), expectedScope: LISTING_DRAFT_SCOPE });
         try {
           const previous = store.getLatestRevision(basis.identity.shopifyVariantGid);
@@ -794,7 +813,7 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
             condition: request.draft.condition,
             condition_description: request.draft.conditionDescription,
             description: request.draft.description, images: request.draft.images,
-            item_specifics: request.draft.itemSpecifics,
+            item_specifics: prepared ? canonicalItemSpecifics(prepared.value) : request.draft.itemSpecifics,
             fulfillment_policy: request.draft.fulfillmentPolicyId,
             payment_policy: request.draft.paymentPolicyId,
             return_policy: request.draft.returnPolicyId,
@@ -837,7 +856,8 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
             expectedLatestBaseEbayObservationDigest: previous?.baseEbayObservationDigest ?? null,
             auditEventId: `listing-draft-event:${nonce}`,
           });
-          return dto(basis, created, true);
+          if (prepared) prepared.summary.changed = false;
+          return dto(basis, created, true, prepared);
         } finally { store.close(); }
       } catch (error) { return translate(error); }
     },
