@@ -1,0 +1,32 @@
+{
+  "rows": [{
+    "sku": "DSC-RX100M7-U999",
+    "listingId": "900000000001",
+    "variantSku": "DSC-RX100M7-U999",
+    "categoryId": "31388",
+    "brand": "Sony",
+    "mpn": "DSC-RX100M7",
+    "upc": "027242918511",
+    "title": "Sony Cyber-shot DSC-RX100 VII Compact Camera",
+    "draftTitle": "Sony Cyber-shot RX100 VII Camera",
+    "descriptionHtml": "<p>Includes</p><ul><li>Battery</li></ul>",
+    "existing": {"Brand": ["Sony"], "Model": ["DSC-RX100M7"], "MPN": ["DSC-RX100M7"]},
+    "identifiers": {"brand": "Sony", "mpn": "DSC-RX100M7", "upc": ["027242918511"]},
+    "taxonomy": { "categoryId": "31388", "aspects": [
+      {"localizedAspectName":"Brand","aspectConstraint":{"aspectMode":"SELECTION_ONLY","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":true,"aspectUsage":"RECOMMENDED"},"aspectValues":[{"localizedValue":"Sony"},{"localizedValue":"Nikon"}]},
+      {"localizedAspectName":"Model","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":true,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Type","aspectConstraint":{"aspectMode":"SELECTION_ONLY","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":true,"aspectUsage":"RECOMMENDED"},"aspectValues":[{"localizedValue":"Compact"},{"localizedValue":"Bridge"}]},
+      {"localizedAspectName":"MPN","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Series","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Color","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Features","aspectConstraint":{"aspectMode":"SELECTION_ONLY","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"MULTI","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[{"localizedValue":"Auto Focus"},{"localizedValue":"Wi-Fi"},{"localizedValue":"4K Video Recording"}]},
+      {"localizedAspectName":"Battery Type","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Maximum Aperture","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Maximum Resolution","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Optical Zoom","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Screen Size","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]},
+      {"localizedAspectName":"Charger Included","aspectConstraint":{"aspectMode":"SELECTION_ONLY","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[{"localizedValue":"Yes"},{"localizedValue":"No"}]},
+      {"localizedAspectName":"Manufacturer Warranty","aspectConstraint":{"aspectMode":"FREE_TEXT","aspectDataType":"STRING","aspectEnabledForVariations":false,"itemToAspectCardinality":"SINGLE","aspectRequired":false,"aspectUsage":"RECOMMENDED"},"aspectValues":[]}
+    ] }
+  }]
+}

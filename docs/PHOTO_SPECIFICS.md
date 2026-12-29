@@ -1,0 +1,40 @@
+# Verified eBay item specifics
+
+## Preparing a listing
+
+Open the item in **Listings**. Check the Shopify SKU, the selected eBay leaf category and the **Item specifics** section in the local draft. A matching model supplies candidates such as series, screen size, resolution, supported battery type and features. Each line in a multi-value field represents one value. Save and review the draft before publishing.
+
+- Shopify supplies the exact variant, vendor, barcode and unit description. ProductPipeline compares the unmodified SKU and derives the manufacturer part using the store's unit suffix convention. Only lookup keys normalize punctuation and known display/open-box suffixes. The listing SKU stays unchanged.
+- The [reviewed model records](../src/server/photo-model-data.ts) cite manufacturer specifications and supporting retail identifiers. Match a valid UPC/EAN or a known part number and corroborate it with title, brand, category, generation, kit and mount. UPC-A and the equivalent zero-prefixed EAN-13 compare equally. A UPC missing its leading zero still has to pass its check digit. A title alone cannot select a catalog entry.
+- A product outside the reviewed set gets only source facts and conservative title defaults. Check the warning for gaps. Unverified optional specifics stay blank. If identifiers conflict, check the actual unit, correct the source or draft as appropriate and refresh before publishing. A missing required field, conflicting identity or unreadable category rules stops the create.
+- Saved operator fields take precedence. An explicit unit label or a charger in the Shopify description's **Includes** list is stronger evidence than retail packaging. The reader uses the unit record carried in Shopify. It does not connect to a separate Bench system. A USB cable does not establish charger inclusion. Neither a model match nor a kit UPC establishes accessories, warranty or shutter count.
+- The live [eBay category rules](https://developer.ebay.com/api-docs/commerce/taxonomy/resources/category_tree/methods/getItemAspectsForCategory) control field names, allowed values, length, dependencies and the number of values. The small suggestion list in the editor is only a preview. New listing creates keep catalog content import disabled. There is no automatic acceptance of Seller Hub suggestions or AI fallback.
+- The single-item and Publish All paths save the same category-checked data in a local revision. An old draft can require a refresh. Both preflight and dispatch check the approved revision against fresh evidence. Changes require another revision and approval. No model lookup changes price, quantity, condition, identifiers or offer terms.
+
+## Checking a publish
+
+Only a fresh, uniquely bound active eBay listing with the approved item specifics on both Trading GetItem and the Inventory item counts as verified. Order within a multi-value field may differ. The check accepts extra unrelated fields. A returned listing number binds the subsequent verification to the same offer and listing. A mismatch or unavailable read leaves the attempt open for reconciliation.
+
+When a listing may be live, check the exact SKU and listing number in Seller Hub first. Compare the saved values with the approved draft. Avoid clearing the offer or publishing a second copy. Use the existing [create reconciliation procedure](LISTING_LIFECYCLE_DISPATCH.md#outcomes-and-recovery) for a delayed read. A repeat verification issues no listing writes. The number of suggestions shown in Seller Hub is not evidence of the saved fields.
+
+## Existing listings and backfill preview
+
+Run the bundled example after building the project. It uses a **synthetic** Sony RX100 VII listing and category snapshot. No credentials are needed.
+
+```sh
+node dist/photo-specifics-audit/index.js --snapshot src/photo-specifics-audit/example.json
+```
+
+The input holds up to 100 rows with exact SKU and listing ID, Shopify identity and unit facts, current eBay specifics and the raw taxonomy for the category. Use redacted fixture data only in the repository. An operator with authorized read access can instead provide one to ten exact SKUs to the built CLI in the configured runtime.
+
+```sh
+node dist/photo-specifics-audit/index.js --live --sku "$EXACT_SKU"
+```
+
+The live preview captures a fresh catalog and checks individual active listings in sequence. Ambiguous records, changed SKUs, incomplete coverage, conflicting identifiers and inconsistent provider reads return **review**. Each eligible row shows only missing additions, notes and the model reference. The report never exports the full description. Keep live reports private.
+
+Both modes are read-only. There is no apply flag. The preview never creates a draft or changes listings, offers, prices, inventory or orders. Applying any backfill would require separate authorization and fresh per-listing checks.
+
+## Extending coverage
+
+Add an exact edition with manufacturer URLs, known part numbers, validated regional barcodes, distinctive aliases, category IDs and only intrinsic model facts. Separate kits, mount variants and generations. Include tests for neighboring versions and negative cases. Do not derive box contents from a retail product page. Verify the next approved publish against the saved listing in Seller Hub.

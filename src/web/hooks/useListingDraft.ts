@@ -11,6 +11,7 @@ export interface ListingDraftField<T = string | null> {
 }
 
 export interface ListingDraftResponse {
+  specificsReview?: { modelId: string | null; review: string[]; notes: string[]; changed: boolean };
   schemaVersion: 1;
   mode: 'local_draft_only';
   catalogId: string;
@@ -197,6 +198,10 @@ export const isListingDraftResponse = (
   expectedCatalogId?: string,
 ): value is ListingDraftResponse => {
   if (!record(value) || value.schemaVersion !== 1 || value.mode !== 'local_draft_only'
+    || (value.specificsReview !== undefined && (!record(value.specificsReview)
+      || typeof value.specificsReview.changed !== 'boolean' || !stringOrNull(value.specificsReview.modelId)
+      || ![value.specificsReview.review, value.specificsReview.notes].every(list =>
+        Array.isArray(list) && list.every(message => typeof message === 'string'))))
     || typeof value.catalogId !== 'string'
     || (expectedCatalogId !== undefined && value.catalogId !== expectedCatalogId)
     || !record(value.identity) || typeof value.identity.shopifyProductGid !== 'string'

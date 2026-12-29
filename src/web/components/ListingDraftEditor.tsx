@@ -196,9 +196,8 @@ const ReadOnlyCompare: React.FC<{ label: string; field: ListingDraftField }> = (
 );
 
 /**
- * Item specifics as plain Name / Value rows — operators should never
- * hand-author canonical JSON. Aspects with multiple values (rare) fall back
- * to a raw JSON textarea so nothing becomes uneditable.
+ * Keep separate eBay values on separate lines. A comma can be part of a
+ * value, so never split on punctuation. Fall back to JSON for malformed data.
  */
 const SpecificsRows: React.FC<{
   label: string;
@@ -218,8 +217,8 @@ const SpecificsRows: React.FC<{
       let multi = false;
       for (const [name, value] of Object.entries(object)) {
         if (Array.isArray(value) && value.every((entry) => typeof entry === 'string')) {
-          if (value.length > 1) multi = true;
-          rows.push({ name, value: value.join(', ') });
+          if (value.some(entry => /[\r\n]/.test(entry))) multi = true;
+          rows.push({ name, value: value.join('\n') });
         } else {
           multi = true;
         }
@@ -234,12 +233,12 @@ const SpecificsRows: React.FC<{
     setRows(next);
     const object: Record<string, string[]> = {};
     for (const row of next) {
-      if (row.name.trim()) object[row.name.trim()] = [row.value.trim()];
+      if (row.name.trim()) object[row.name.trim()] = row.value.split(/\r?\n/).map(entry => entry.trim());
     }
-    onChange(JSON.stringify(object));
+    onChange(JSON.stringify(object, Object.keys(object).sort()));
   };
   if (parsed.multi) {
-    // Preserve full fidelity for multi-value aspects.
+    // Preserve values that cannot be represented on a single line.
     return (
       <TextField
         label={label}
@@ -249,7 +248,7 @@ const SpecificsRows: React.FC<{
         disabled={!editable}
         error={error}
         autoComplete="off"
-        helpText="This listing uses multi-value specifics; edit the JSON directly."
+        helpText="Review the stored item specifics and correct the JSON."
       />
     );
   }
@@ -347,6 +346,8 @@ const SpecificsRows: React.FC<{
               label="Value"
               labelHidden
               placeholder="Value (e.g. Canon)"
+              multiline={row.value.includes('\n') ? Math.min(row.value.split('\n').length, 6) : undefined}
+              helpText={row.value.includes('\n') ? 'One value per line' : undefined}
               value={row.value}
               disabled={!editable}
               onChange={(value) => emit(rows.map((entry, entryIndex) =>
@@ -869,6 +870,18 @@ const ListingDraftEditor: React.FC<Props> = ({
               </InlineStack>
             )}
           </BlockStack>
+          {editBase.specificsReview && (
+            <Banner
+              title={editBase.specificsReview.review.length ? 'Review item specifics before publishing'
+                : editBase.specificsReview.modelId ? 'Matched manufacturer specifications' : 'Check the item specifics'}
+              tone={editBase.specificsReview.review.length ? 'warning' : 'info'}
+            >
+              {editBase.specificsReview.modelId && <p>Model reference · {editBase.specificsReview.modelId}</p>}
+              {[...editBase.specificsReview.review, ...editBase.specificsReview.notes].map((message, index) =>
+                <p key={index}>{message}</p>)}
+              <p>Check what comes with this unit. Missing model details are added when you save your draft.</p>
+            </Banner>
+          )}
           <SpecificsRows
             label="Item specifics"
             changed={changedFor('itemSpecifics', itemSpecificsField)}

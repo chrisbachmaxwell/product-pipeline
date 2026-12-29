@@ -23,6 +23,16 @@ interface HelpArticle {
 
 const articles: HelpArticle[] = [
   {
+    question: 'How does ProductPipeline fill and verify eBay item specifics?',
+    category: 'eBay',
+    sort_order: 44,
+    answer: `1. In Listings, open the draft and check the SKU, category and Item specifics. ProductPipeline checks the barcode or manufacturer part and the title against reviewed model data. Multiple values appear on separate lines.
+2. Review the exact unit. A USB cable alone does not establish that a charger is included. Enter verified details and save. The app keeps your entries and flags conflicting identifiers or missing required fields.
+3. Publish or use Publish All. Both paths check the saved draft and the category rules. If the app cannot verify the saved specifics, check the SKU and listing in Seller Hub. Avoid relisting or clearing the offer while it may be live.
+
+Unknown optional values stay blank. Existing live listings are unchanged.`,
+  },
+  {
     question: 'How do I update eBay after changing prices in Lightspeed?',
     category: 'eBay',
     sort_order: 43,

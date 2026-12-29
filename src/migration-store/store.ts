@@ -1676,6 +1676,20 @@ class MigrationStoreImpl {
       : null;
   }
 
+  /** The create's immutable post-dispatch evidence, scoped to the exact job. */
+  getCreateReadbackEvidence(jobIdInput: string): Digest | null {
+    this.assertOpen();
+    const jobId = identifier(jobIdInput, 'jobId');
+    const rows = this.database.prepare(
+      `SELECT event.evidence_digest FROM execution_jobs job
+       JOIN job_events event ON event.job_id = job.job_id
+       WHERE job.scope_key = ? AND job.job_id = ? AND job.responsibility = 'listingCreate'
+         AND event.from_state = 'dispatching' AND event.to_state = 'reconciliation_required'
+       LIMIT 2`,
+    ).all(this.scopeKey, jobId) as { evidence_digest: string }[];
+    return rows.length === 1 ? assertDigest(rows[0]!.evidence_digest, 'evidenceDigest') : null;
+  }
+
   /** True only when the exact intent has a terminal, effect-observed successful resolution. */
   hasResolvedExistingEffect(
     intentKeyInput: string,

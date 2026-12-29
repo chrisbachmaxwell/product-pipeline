@@ -216,7 +216,7 @@ const condition = (value: unknown): value is WorkspaceCondition => {
 
 const aspects = (value: unknown): value is Readonly<Record<string, readonly string[]>> =>
   record(value) && Object.keys(value).length <= 200
-  && Object.entries(value).every(([key, values]) => key.length > 0 && strings(values, 24));
+  && Object.entries(value).every(([key, values]) => key.length > 0 && strings(values, 30));
 
 const category = (value: unknown): value is { id: string; name: string | null } =>
   record(value) && typeof value.id === 'string' && stringOrNull(value.name);

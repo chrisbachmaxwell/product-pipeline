@@ -1,41 +1,28 @@
 /**
- * Read-only category item-specifics metadata from eBay's Taxonomy API
- * (`getItemAspectsForCategory`), for the listing editor and the draft
- * defaults. Born from the 2026-09-11 publish battle: eBay requires six
- * aspects for lenses and reveals the gaps one refusal at a time — the
- * editor must show the full list up front instead.
- *
- * Application token (client-credentials, base scope) like the quota
- * monitor; responses are projected to a small bounded DTO and cached per
- * category for a day. Failures degrade to `available: false` — the editor
- * falls back to free-form rows exactly as before.
+ * US category metadata from eBay's read-only Taxonomy API. The editor
+ * gets bounded suggestions. Publication checks the complete category
+ * rules, including values beyond that sample and their dependencies.
  */
 import { loadEbayCredentials } from '../config/credentials.js';
+import type { EbayAspectRule, EbayCategorySchema } from './filter-category-aspects.js';
 
-export type EbayCategoryAspect = Readonly<{
-  name: string;
-  required: boolean;
-  /** eBay's input hint: free text vs pick-from-list. */
-  mode: 'FREE_TEXT' | 'SELECTION_ONLY';
-  /** Bounded sample of eBay's suggested values (may be empty). */
-  values: readonly string[];
-}>;
-
+export type { EbayCategorySchema } from './filter-category-aspects.js';
+export type EbayCategoryAspect = Pick<EbayAspectRule, 'name' | 'required' | 'mode' | 'values'>;
 export type EbayCategoryAspectsDto = Readonly<{
   available: boolean;
   categoryId: string;
   aspects: readonly EbayCategoryAspect[];
 }>;
 
-const CATEGORY_ID = /^[1-9][0-9]{0,9}$/;
+const CATEGORY_ID = /^[1-9][0-9]{0,9}$/u;
 const SUCCESS_CACHE_MS = 24 * 60 * 60 * 1000;
 const FAILURE_CACHE_MS = 5 * 60 * 1000;
-const MAX_CACHED_CATEGORIES = 200;
+const MAX_CACHED_CATEGORIES = 40;
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_ASPECTS = 40;
 const MAX_VALUES_PER_ASPECT = 30;
-const MAX_TEXT = 80;
 
-function unavailable(categoryId: string): EbayCategoryAspectsDto {
+function unavailable(categoryId: string): EbayCategorySchema {
   return Object.freeze({ available: false, categoryId, aspects: Object.freeze([]) });
 }
 
@@ -45,7 +32,7 @@ async function applicationToken(fetchImpl: FetchLike): Promise<string | null> {
   const credentials = await loadEbayCredentials();
   const basic = Buffer.from(`${credentials.appId}:${credentials.certId}`).toString('base64');
   const response = await fetchImpl('https://api.ebay.com/identity/v1/oauth2/token', {
-    method: 'POST',
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Authorization: `Basic ${basic}`,
@@ -60,67 +47,111 @@ async function applicationToken(fetchImpl: FetchLike): Promise<string | null> {
   return typeof token === 'string' && token.length > 0 ? token : null;
 }
 
-function boundedText(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (trimmed === '' || trimmed.length > MAX_TEXT) return null;
-  return trimmed;
-}
+const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= 512
+  && !/[\u0000-\u001f\u007f]/u.test(v);
+const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-async function fetchAspects(
-  fetchImpl: FetchLike,
-  categoryId: string,
-): Promise<EbayCategoryAspectsDto> {
-  const token = await applicationToken(fetchImpl);
-  if (token === null) return unavailable(categoryId);
-  const response = await fetchImpl(
-    'https://api.ebay.com/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category'
-    + `?category_id=${encodeURIComponent(categoryId)}`,
-    { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } },
-  );
-  if (!response.ok) return unavailable(categoryId);
-  const body = await response.json() as {
-    aspects?: Array<{
-      localizedAspectName?: string;
-      aspectConstraint?: { aspectRequired?: boolean; aspectMode?: string };
-      aspectValues?: Array<{ localizedValue?: string }>;
-    }>;
-  };
-  if (!Array.isArray(body.aspects)) return unavailable(categoryId);
-
-  const aspects: EbayCategoryAspect[] = [];
-  // Required aspects first, in eBay's order; then recommended.
-  const ordered = [...body.aspects].sort((left, right) =>
-    Number(right.aspectConstraint?.aspectRequired === true)
-    - Number(left.aspectConstraint?.aspectRequired === true));
-  for (const raw of ordered) {
-    if (aspects.length >= MAX_ASPECTS) break;
-    const name = boundedText(raw.localizedAspectName);
-    if (name === null) continue;
+// https://developer.ebay.com/api-docs/commerce/taxonomy/resources/category_tree/methods/getItemAspectsForCategory
+// Unknown modes/cardinality and broken dependencies must never degrade to
+// unconstrained free text. The category identity comes from our exact URL.
+export function parseEbayCategorySchema(categoryId: string, body: unknown): EbayCategorySchema {
+  const invalid = () => unavailable(categoryId);
+  if (!CATEGORY_ID.test(categoryId) || !record(body) || !Array.isArray(body.aspects)
+    || !body.aspects.length || body.aspects.length > 250
+    || (body.categoryId !== undefined && body.categoryId !== categoryId)
+    || (body.categoryTreeId !== undefined && body.categoryTreeId !== '0')
+    || (body.errors !== undefined && (!Array.isArray(body.errors) || body.errors.length))) return invalid();
+  const names = new Set<string>();
+  const aspects: EbayAspectRule[] = [];
+  for (const raw of body.aspects) {
+    if (!record(raw) || !record(raw.aspectConstraint) || !text(raw.localizedAspectName)) return invalid();
+    const name = raw.localizedAspectName.trim();
+    const folded = name.toLocaleLowerCase('en-US');
+    if (names.has(folded) || ['prototype', 'constructor', '__proto__'].includes(folded)) return invalid();
+    names.add(folded);
+    const {
+      aspectRequired: required, aspectMode: mode, aspectUsage: usage,
+      aspectDataType: dataType, aspectFormat: format, aspectMaxLength: maxLength,
+      itemToAspectCardinality: cardinality, aspectAdvancedDataType: advanced,
+    } = raw.aspectConstraint;
+    if (typeof required !== 'boolean' || (mode !== 'FREE_TEXT' && mode !== 'SELECTION_ONLY')
+      || (cardinality !== 'SINGLE' && cardinality !== 'MULTI')
+      || (usage !== 'RECOMMENDED' && usage !== 'OPTIONAL')
+      || (dataType !== 'DATE' && dataType !== 'NUMBER' && dataType !== 'STRING' && dataType !== 'STRING_ARRAY')
+      || (maxLength !== undefined && (typeof maxLength !== 'number' || !Number.isSafeInteger(maxLength) || maxLength < 1))
+      || (format !== undefined && !text(format)) || (advanced !== undefined && advanced !== 'NUMERIC_RANGE')) {
+      return invalid();
+    }
     const values: string[] = [];
-    for (const value of raw.aspectValues ?? []) {
-      if (values.length >= MAX_VALUES_PER_ASPECT) break;
-      const text = boundedText(value.localizedValue);
-      if (text !== null && !values.includes(text)) values.push(text);
+    const constraints: Record<string, readonly { name: string; values: readonly string[] }[]> = Object.create(null);
+    const options = raw.aspectValues === undefined && mode === 'FREE_TEXT' ? [] : raw.aspectValues;
+    if (!Array.isArray(options) || (!options.length && mode === 'SELECTION_ONLY')) return invalid();
+    for (const option of options) {
+      if (!record(option) || !text(option.localizedValue)) return invalid();
+      const value = option.localizedValue;
+      values.push(value);
+      if (option.valueConstraints === undefined) continue;
+      if (!Array.isArray(option.valueConstraints) || !option.valueConstraints.length) return invalid();
+      const rules = [];
+      for (const constraint of option.valueConstraints) {
+        if (!record(constraint)) return invalid();
+        const { applicableForLocalizedAspectName: control, applicableForLocalizedAspectValues: allowed } = constraint;
+        if (!text(control) || !Array.isArray(allowed) || !allowed.length || !allowed.every(text)) return invalid();
+        rules.push(Object.freeze({ name: control, values: Object.freeze([...allowed]) }));
+      }
+      constraints[value] = Object.freeze(rules);
     }
     aspects.push(Object.freeze({
-      name,
-      required: raw.aspectConstraint?.aspectRequired === true,
-      mode: raw.aspectConstraint?.aspectMode === 'SELECTION_ONLY' ? 'SELECTION_ONLY' : 'FREE_TEXT',
-      values: Object.freeze(values),
+      name, required, mode, usage, dataType, cardinality, format, maxLength, numericRange: advanced === 'NUMERIC_RANGE',
+      values: Object.freeze(values), constraints: Object.freeze(constraints),
     }));
   }
+  aspects.sort((a, b) => Number(b.required) - Number(a.required)
+    || Number(a.usage === 'OPTIONAL') - Number(b.usage === 'OPTIONAL'));
   return Object.freeze({ available: true, categoryId, aspects: Object.freeze(aspects) });
 }
 
-export function createEbayCategoryAspectsReader(dependencies: Readonly<{
+async function fetchSchema(
+  fetchImpl: FetchLike, categoryId: string, token: string | null,
+): Promise<EbayCategorySchema> {
+  if (!token) return unavailable(categoryId);
+  const response = await fetchImpl(
+    'https://api.ebay.com/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category'
+    + `?category_id=${encodeURIComponent(categoryId)}`,
+    {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    },
+  );
+  if (response.status !== 200 || !response.body) return unavailable(categoryId);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  while (true) {
+    const next = await reader.read();
+    if (next.done) break;
+    bytes += next.value.byteLength;
+    if (bytes > MAX_RESPONSE_BYTES) {
+      await reader.cancel();
+      return unavailable(categoryId);
+    }
+    chunks.push(next.value);
+  }
+  return parseEbayCategorySchema(categoryId, JSON.parse(Buffer.concat(chunks).toString('utf8')));
+}
+
+type Dependencies = Readonly<{
   fetchImpl?: FetchLike;
   now?: () => number;
-}> = {}): (categoryId: string) => Promise<EbayCategoryAspectsDto> {
+  getApplicationToken?: () => Promise<string | null>;
+}>;
+
+export function createEbayCategorySchemaReader(dependencies: Dependencies = {}) {
   const fetchImpl = dependencies.fetchImpl ?? fetch;
+  const token = dependencies.getApplicationToken ?? (() => applicationToken(fetchImpl));
   const now = dependencies.now ?? Date.now;
-  const cache = new Map<string, { at: number; ttlMs: number; value: EbayCategoryAspectsDto }>();
-  const flights = new Map<string, Promise<EbayCategoryAspectsDto>>();
+  const cache = new Map<string, { at: number; ttlMs: number; value: EbayCategorySchema }>();
+  const flights = new Map<string, Promise<EbayCategorySchema>>();
   return async (categoryId: string) => {
     if (!CATEGORY_ID.test(categoryId)) return unavailable(String(categoryId).slice(0, 10));
     const hit = cache.get(categoryId);
@@ -128,9 +159,9 @@ export function createEbayCategoryAspectsReader(dependencies: Readonly<{
     const inFlight = flights.get(categoryId);
     if (inFlight) return inFlight;
     const flight = (async () => {
-      let value: EbayCategoryAspectsDto;
+      let value: EbayCategorySchema;
       try {
-        value = await fetchAspects(fetchImpl, categoryId);
+        value = await fetchSchema(fetchImpl, categoryId, await token());
       } catch {
         value = unavailable(categoryId);
       }
@@ -151,4 +182,19 @@ export function createEbayCategoryAspectsReader(dependencies: Readonly<{
   };
 }
 
-export const getEbayCategoryAspects = createEbayCategoryAspectsReader();
+export const getEbayCategorySchema = createEbayCategorySchemaReader();
+
+function editorView(schema: EbayCategorySchema): EbayCategoryAspectsDto {
+  const aspects = schema.aspects.slice(0, MAX_ASPECTS).map(({ name, required, mode, values }) => Object.freeze({
+    name, required, mode,
+    values: Object.freeze(values.filter(v => v.length <= 80).slice(0, MAX_VALUES_PER_ASPECT)),
+  }));
+  return Object.freeze({ available: schema.available, categoryId: schema.categoryId, aspects: Object.freeze(aspects) });
+}
+
+export function createEbayCategoryAspectsReader(dependencies: Dependencies = {}) {
+  const read = createEbayCategorySchemaReader(dependencies);
+  return async (categoryId: string) => editorView(await read(categoryId));
+}
+
+export const getEbayCategoryAspects = async (categoryId: string) => editorView(await getEbayCategorySchema(categoryId));

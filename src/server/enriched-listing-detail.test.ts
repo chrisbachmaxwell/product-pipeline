@@ -5,6 +5,7 @@ import {
   EBAY_LISTING_DETAIL_SELLER_ID,
   ENRICHED_LISTING_DETAIL_TESTING,
   EnrichedListingDetailError,
+  parseInventoryItemControl,
   parseInventoryOfferControl,
   parseTradingItemDetail,
   type EnrichedListingDetailRequest,
@@ -258,6 +259,25 @@ describe('enriched eBay listing detail reader', () => {
     )],
   ] as const)('fails closed with %s on an exact binding adversary', (code, operation) => {
     expect(operation).toThrow(expect.objectContaining({ code }));
+  });
+
+  it('reads all 30 permitted MULTI values in both sources and rejects excess including split lists', () => {
+    const values = Array.from({ length: 30 }, (_, i) => `Feature ${i + 1}`);
+    const trading = (...lists: string[][]) => parseTradingItemDetail({
+      Item: {
+        ItemID: listingId, SKU: sku, Seller: { UserID: requestBase.sellerId },
+        PrimaryCategory: { CategoryID: '3323' }, SellingStatus: { ListingStatus: 'Active' },
+        ItemSpecifics: { NameValueList: lists.map(Value => ({ Name: 'Features', Value })) },
+      },
+    }, { listingId, sku, sellerId: requestBase.sellerId }).actual.aspects.Features;
+    const inventory = (Features: string[]) => parseInventoryItemControl({
+      sku, product: { aspects: { Features } },
+    }, sku).aspects.Features;
+    for (const read of [trading, inventory]) {
+      expect(read(values)).toEqual(values);
+      expect(() => read([...values, 'Extra'])).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
+    }
+    expect(() => trading(values, ['Extra'])).toThrow(expect.objectContaining({ code: 'INVALID_RESPONSE' }));
   });
 
   it('supports an exact variation SKU and rejects duplicate item/variation bindings', async () => {

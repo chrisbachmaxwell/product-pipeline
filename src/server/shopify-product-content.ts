@@ -144,6 +144,8 @@ export class ShopifyProductContentError extends Error {
 }
 
 export type ShopifyProductContent = Readonly<{
+  /** Unmodified variant label, for comparison with the exact catalog row. */
+  variantSku?: string | null;
   /** Raw Shopify description HTML, or null when the product has none. */
   descriptionHtml: string | null;
   /** Product media, in Shopify order, already host- and shape-validated. */
@@ -279,6 +281,7 @@ export function createShopifyProductContentReader(dependencies: Readonly<{
       imageUrls: Object.freeze(imageUrls),
       brand: brandFromVendor(product.vendor as string | undefined, STORE_NAME)
         ?? brandFromTitle(product.title as string | undefined),
+      variantSku: variantMatches && typeof variant.sku === 'string' ? variant.sku : null,
       mpn: variantMatches ? mpnFromSku(variant.sku as string | undefined) : null,
       upc: variantMatches ? normalizedGtin(variant.barcode as string | undefined) : null,
     });

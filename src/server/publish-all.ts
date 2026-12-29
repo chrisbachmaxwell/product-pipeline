@@ -31,7 +31,8 @@
  * - runs are bounded (MAX_ITEMS) and single-flight, sharing the same lock
  *   as the one-item publish route
  */
-import { aspectFillerArmed, fillMissingAspects, type AspectFillRequest, type AspectFillResult } from './aspect-filler.js';
+import { needsSpecificsCheck, SPECIFICS_UNCONFIRMED } from './publish-specifics.js';
+import type { AspectFillRequest, AspectFillResult } from './aspect-filler.js';
 import { openListingControlStoreReadOnly } from '../listing-control-store/index.js';
 import { canCreateListingSku } from '../shared/listing-create-sku.js';
 import { info, warn } from '../utils/logger.js';
@@ -231,6 +232,7 @@ type OverrideLeaf = { draft: string | null } | undefined;
 
 type DraftServiceLike = {
   get: (catalogId: string) => Promise<{
+    specificsReview?: import('./photo-specifics-review.js').SpecificsSummary;
     revision: null | { revisionDigest: string };
     base: { sourceDigest: string; ebayDigest: string };
     sections: {
@@ -286,7 +288,7 @@ export type PublishAllDependencies = Readonly<{
       values?: readonly string[];
     }>;
   }>;
-  /** Item-specifics agent; null disables it. Default: armed when a Claude key is connected. */
+  /** Test-only hook for the legacy repair path. No model calls from the live publisher. */
   fillAspects?: ((request: AspectFillRequest) => Promise<AspectFillResult>) | null;
   findUnresolvedCreate?: (sku: string) => UnresolvedCreateSource | null;
   findUnresolvedRecovery?: (sku: string) => Readonly<{
@@ -650,11 +652,7 @@ export function startPublishAllRun(
   const getCategoryAspects = dependencies.getCategoryAspects
     ?? (async (categoryId: string) => (await import('./ebay-category-aspects.js'))
       .getEbayCategoryAspects(categoryId));
-  const fillAspects = dependencies.fillAspects !== undefined
-    ? dependencies.fillAspects
-    : async (request: AspectFillRequest): Promise<AspectFillResult> => (await aspectFillerArmed()
-      ? fillMissingAspects(request)
-      : { filled: {}, unresolved: request.missing.map((aspect) => aspect.name) });
+  const fillAspects = dependencies.fillAspects ?? null;
   const agingUnresolvedCreateSkus = dependencies.agingUnresolvedCreateSkus ?? (() => {
     const signals = readIncidentLedgerSignalsFromArgv(
       reconcileArgv, new Date(Date.now() - 24 * 60 * 60_000).toISOString());
@@ -925,9 +923,16 @@ export function startPublishAllRun(
         // refresh (a success clears the failure) and prepares the draft again.
         let prepared: string | null = null;
         let prepareFailure: DraftFailure | null = null;
+        let reviewReason: string | null = null;
+        let specificsNotes: string[] = [];
         for (let attempt = 0; attempt < 2 && prepared === null; attempt += 1) {
           try {
             const dto = await draftService.get(row.id);
+            specificsNotes = dto.specificsReview?.notes ?? [];
+            if (dto.specificsReview?.review.length) {
+              reviewReason = dto.specificsReview.review.join(' ');
+              break;
+            }
             if (verifiedRevision !== null) {
               if (dto.revision?.revisionDigest !== verifiedRevision) {
                 prepareFailure = { code: 'LISTING_DRAFT_STALE', detail: null };
@@ -939,6 +944,9 @@ export function startPublishAllRun(
                 prepareFailure = { code: 'DRAFT_REVISION_NOT_REFRESHED', detail: null };
                 break;
               }
+              prepared = saved.revision.revisionDigest;
+            } else if (dto.revision && dto.specificsReview?.changed) {
+              const saved = await draftService.save({ ...draftPayload(dto, {}), catalogId: row.id }, 'publish-all-specifics');
               prepared = saved.revision.revisionDigest;
             } else if (dto.revision) {
               prepared = dto.revision.revisionDigest;
@@ -984,7 +992,7 @@ export function startPublishAllRun(
           }
         }
         if (prepared === null) {
-          record({ sku, title, status: 'skipped', reason: draftSkipReason(prepareFailure, catalogDown) });
+          record({ sku, title, status: 'skipped', reason: reviewReason ?? draftSkipReason(prepareFailure, catalogDown) });
           if (!isLast) await sleep(45_000);
           continue;
         }
@@ -1079,13 +1087,9 @@ export function startPublishAllRun(
           }
         }
 
-        // REQUIRED-ASPECT GATE (L73): eBay reveals missing aspects one
-        // 25002 refusal at a time, and each refusal burns an intent and
-        // strands an unpublished offer. Check the category's complete
-        // required list BEFORE any ceremony. The item-specifics agent
-        // (aspect-filler.ts) writes what it is confident of into the local
-        // draft; whatever is still missing skips with every name in ONE
-        // message an employee can act on.
+        // Keep the additional learned-required check, including fields
+        // omitted from eBay's schema. Only the shared draft review can
+        // supply facts in production. No guessed fallback on a refusal.
         let agentNote: string | null = null;
         try {
           const dto = await draftService.get(row.id);
@@ -1476,10 +1480,10 @@ export function startPublishAllRun(
             ? dispatched.json.status : 'no-summary';
           listingId = typeof dispatched.json?.listingId === 'string'
             ? dispatched.json.listingId : null;
-          // The ceremony reports 'dispatched-and-reconciled'; older box-script
-          // runners said 'created-and-reconciled'. Accept both.
+          // A listing number alone cannot confirm the saved item specifics.
           published = (dispatchStatus === 'dispatched-and-reconciled'
-            || dispatchStatus === 'created-and-reconciled') && listingId !== null;
+            || dispatchStatus === 'created-and-reconciled') && listingId !== null
+            && /^\d{1,19}$/.test(listingId) && dispatched.json?.specificsStatus === 'verified';
           // eBay read-lag (L63): a create can take 10-60s to appear in a fresh
           // capture. With a listing id in hand, reconcile patiently before
           // declaring failure — the first proving run marked 11 LIVE listings
@@ -1494,10 +1498,12 @@ export function startPublishAllRun(
                 catalogId: row.id, sku, revisionDigest,
                 jobId: dispatched.json.jobId, attemptId: dispatched.json.attemptId,
               }));
-              published = reconciled.json?.resolution === 'resolved_existing';
+              published = reconciled.json?.resolution === 'resolved_existing'
+                && reconciled.json.specificsStatus === 'verified' && reconciled.json.listingId === listingId;
             }
           }
-          if (published || deniedCode !== null || dispatched.json === null) break;
+          if (published || listingId !== null || needsSpecificsCheck(dispatched.json)
+            || deniedCode !== null || dispatched.json === null) break;
           const failure = providerFailure(dispatched.json);
           warn(`[Publish All] create for ${sku} failed at ${failure.detail}`);
           const refusedAspects = failure.transient || aspectRepairTried
@@ -1563,9 +1569,11 @@ export function startPublishAllRun(
           continue;
         }
         if (published && listingId !== null) {
-          const notes = [agentNote, descriptionNote].filter((note): note is string => note !== null);
+          const notes = [agentNote, descriptionNote, ...specificsNotes].filter((note): note is string => note !== null);
           record({ sku, title, status: 'published', listingId, ...(notes.length > 0 ? { reason: notes.join(' ') } : {}) });
           info(`[Publish All] ${sku} live as ${listingId}`);
+        } else if (listingId !== null || needsSpecificsCheck(dispatched.json)) {
+          record({ sku, title, status: 'failed', reason: SPECIFICS_UNCONFIRMED, ...(listingId ? { listingId } : {}) });
         } else if (dispatched.json?.code === 'CREATE_INTENT_ALREADY_RECORDED') {
           record({ sku, title, status: 'skipped', reason: replayBlocker
             ?? 'The refreshed draft was also refused as already used — the next run retries it.' });

@@ -165,7 +165,7 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     const revisions: string[] = [];
     const { dependencies, steps, saves } = harness(() => false, (revisionDigest) => {
       revisions.push(revisionDigest);
-      return revisions.length === 1 ? DENIED : { status: 'dispatched-and-reconciled', listingId: '147000000278' };
+      return revisions.length === 1 ? DENIED : { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000278' };
     });
     const { run } = startPublishAllRun('test', dependencies);
     await run;
@@ -182,7 +182,7 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     // The store content moves after the refresh payload was built.
     const { dependencies, saves } = harness(() => false, (revisionDigest) => {
       revisions.push(revisionDigest);
-      return revisions.length === 1 ? DENIED : { status: 'dispatched-and-reconciled', listingId: '147000000279' };
+      return revisions.length === 1 ? DENIED : { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000279' };
     }, (actor, saveNumber) => actor === 'publish-all-intent-refresh' && saveNumber === 2);
     const { run } = startPublishAllRun('test', dependencies);
     await run;
@@ -214,7 +214,7 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     const revisions: string[] = [];
     const base = harness(() => false, (revisionDigest) => {
       revisions.push(revisionDigest);
-      return revisions.length === 1 ? DENIED : { status: 'dispatched-and-reconciled', listingId: '147000000280' };
+      return revisions.length === 1 ? DENIED : { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000280' };
     });
     const dependencies: PublishAllDependencies = {
       ...base.dependencies,
@@ -326,7 +326,7 @@ describe('publish-all replay-denied draft refresh (incident #278)', () => {
     let refreshes = 0;
     let dispatches = 0;
     const base = harness(() => false, () => ++dispatches === 1
-      ? DENIED : { status: 'dispatched-and-reconciled', listingId: '147000000280' },
+      ? DENIED : { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000280' },
     (actor, number) => {
       if (actor === 'publish-all-intent-refresh' && number === 2) {
         throw Object.assign(new Error(), { code: 'LISTING_DRAFT_UNAVAILABLE', detail: 'workspace_stale' });

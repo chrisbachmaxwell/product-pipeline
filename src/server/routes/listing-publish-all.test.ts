@@ -32,6 +32,8 @@ function principal(kind: ApiPrincipal['kind']): ApiPrincipal {
 function harness(options: {
   kind: ApiPrincipal['kind'];
   armed?: boolean;
+  review?: string[];
+  changes?: boolean;
   preflightJson?: Record<string, unknown> | null;
   dispatchJson?: Record<string, unknown> | null;
   prior?: (sku: string) => typeof OPEN | null;
@@ -57,6 +59,7 @@ function harness(options: {
     })) }),
     draftService: {
       get: async () => ({
+        specificsReview: { review: options.review ?? [], modelId: null, notes: [], changed: options.changes ?? false },
         revision: { revisionDigest: REVISION },
         base: { sourceDigest: `sha256:${'d'.repeat(64)}`, ebayDigest: `sha256:${'e'.repeat(64)}` },
         sections: {
@@ -89,7 +92,7 @@ function harness(options: {
         return { json: options.preflightJson ?? { status: 'preview', manifestDigest: MANIFEST } };
       }
       return { json: options.dispatchJson
-        ?? { status: 'created-and-reconciled', listingId: '147000000001' } };
+        ?? { status: 'created-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
     },
     sleep: async () => undefined,
   }));
@@ -155,6 +158,35 @@ afterEach(() => {
 });
 
 describe('listing publish-all route', () => {
+  it('skips conflicting identifiers before issuing a publish and refreshes eligible old drafts first', async () => {
+    armEnv();
+    const conflict = harness({ kind: 'shopify_session', review: ['Check the UPC.'] });
+    await request(conflict.app, 'POST', {});
+    await waitForFinish();
+    expect(conflict.calls).toEqual([]);
+    expect(conflict.saves).toEqual([]);
+    expect(getPublishAllStatus().items[0]).toMatchObject({ status: 'skipped', reason: 'Check the UPC.' });
+    const older = harness({ kind: 'shopify_session', changes: true });
+    await request(older.app, 'POST', {});
+    await waitForFinish();
+    expect(older.saves).toEqual(['publish-all-specifics']);
+    expect(older.calls[0]).toContain(FRESH);
+    expect(older.calls[1]).toContain(FRESH);
+  });
+
+  it.each([undefined, 'mismatch', 'unverified'])('never replays or claims an unchecked listing (%s)', async specificsStatus => {
+    armEnv();
+    const h = harness({ kind: 'shopify_session', dispatchJson: {
+      status: 'dispatched-and-reconciled', listingId: '147000000001', specificsStatus,
+    } });
+    await request(h.app, 'POST', {});
+    await waitForFinish();
+    expect(getPublishAllStatus().items[0]).toMatchObject({
+      status: 'failed', listingId: '147000000001', reason: expect.stringContaining('Seller Hub'),
+    });
+    expect(h.calls.map(c => c[1])).toEqual(['preflight-create', 'dispatch-create']);
+  });
+
   it('starts a run, publishes each ready item through the ceremonies, reports progress', async () => {
     armEnv();
     const h = harness({ kind: 'shopify_session' });

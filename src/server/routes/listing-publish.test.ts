@@ -189,12 +189,23 @@ describe('listing publish route', () => {
       .toBeLessThan(serverSource.indexOf('app.use(listingPublishRoutes);'));
   });
 
+  it.each([undefined, 'mismatch', 'unverified'])('keeps an active listing with %s specifics out of cleanup', async specificsStatus => {
+    const h = harness({
+      kind: 'shopify_session', preflightJson: { status: 'preview', manifestDigest: MANIFEST },
+      dispatchJson: { status: 'dispatched-and-reconciled', listingId: '147000000001', specificsStatus },
+    });
+    const response = await post(h.app, '/api/listing-publish', validBody);
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('PUBLISH_SPECIFICS_UNCONFIRMED');
+    expect(h.calls).toHaveLength(2);
+  });
+
   it.each(['dispatched-and-reconciled', 'created-and-reconciled'])(
     'publishes when the ceremony verifies %s', async (status) => {
     const h = harness({
       kind: 'shopify_session',
       preflightJson: { status: 'preview', manifestDigest: MANIFEST },
-      dispatchJson: { status, listingId: '147000000001', offerId: '9-1' },
+      dispatchJson: { status, specificsStatus: 'verified', listingId: '147000000001', offerId: '9-1' },
     });
     const response = await post(h.app, '/api/listing-publish', validBody);
     expect(response.status).toBe(200);
@@ -217,7 +228,7 @@ describe('listing publish route', () => {
       runStep: async (argv) => {
         calls.push(argv[1]!);
         return { json: argv[1] === 'preflight-create' ? { manifestDigest: MANIFEST }
-          : { status: 'dispatched-and-reconciled', listingId: '147000000001' } };
+          : { status: 'dispatched-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
       },
     }));
     const origin = await listen(app);

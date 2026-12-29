@@ -176,7 +176,7 @@ function harness(descriptionHtml: string) {
         }
         return { json: { status: 'preview', manifestDigest: MANIFEST } };
       }
-      return { json: { status: 'created-and-reconciled', listingId: '147000000248' } };
+      return { json: { status: 'created-and-reconciled', specificsStatus: 'verified', listingId: '147000000248' } };
     },
     sleep: async () => undefined,
   };
