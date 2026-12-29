@@ -28,7 +28,7 @@ async function refreshedToken(): Promise<string> {
 
 /** Keep status and code separate from the message for action-specific decisions. */
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly ebayPriceCents?: number) {
     super(message);
   }
 }
@@ -65,7 +65,7 @@ class ApiClient {
 
     if (!response.ok) {
       const body = typeof payload === 'object' && payload !== null
-        ? payload as { error?: string; code?: string; field?: string }
+        ? payload as { error?: string; code?: string; field?: string; ebayPriceCents?: unknown }
         : null;
       // Only this middleware rejection proves the handler never ran.
       // Never replay a provider error or a request with an unknown outcome.
@@ -83,8 +83,13 @@ class ApiClient {
       const detail = typeof body?.code === 'string'
         ? ` (${body.code}${typeof body.field === 'string' ? `: ${body.field}` : ''})`
         : '';
+      const cents = body?.ebayPriceCents;
+      const ebayPriceCents = endpoint === '/listing-publish' && options.method === 'POST'
+        && response.status === 409 && body?.code === 'RESTOCK_PRICE_CHANGED'
+        && typeof cents === 'number' && Number.isSafeInteger(cents) && cents > 0 && cents < 1_000_000_000_000
+        ? cents : undefined;
       throw new ApiError(`${base}${detail}`, response.status,
-        typeof body?.code === 'string' ? body.code : undefined);
+        typeof body?.code === 'string' ? body.code : undefined, ebayPriceCents);
     }
 
     return payload as T;

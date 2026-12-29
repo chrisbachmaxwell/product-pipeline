@@ -12,7 +12,7 @@ function armed(argv: readonly string[] | null): argv is readonly string[] {
     && argv.includes('--relist-on-restock') && argv.includes('--belief-store')
     && argv.includes('--field') && argv[argv.indexOf('--field') + 1] === 'quantity'
     && !argv.some(arg => arg === '--' || arg.startsWith('--restock-target')
-      || arg.startsWith('--verify-previous-restock'));
+      || arg.startsWith('--verify-previous-restock') || arg.startsWith('--approved-ebay-price-cents'));
 }
 
 // Only known refusals from before the first write may promise that no
@@ -34,6 +34,9 @@ const refusals: Record<string, string> = {
   RESTOCK_OFFER_HOLD: 'Could not confirm the offer is free of holds. Check for restrictions in Seller Hub.',
   RESTOCK_PRICE_MISSING: 'Could not verify a valid USD price for the eBay offer. Check its price and currency.',
   RESTOCK_PRICE_CHANGED: 'The eBay price differs from Shopify. Review both prices before relisting.',
+  RESTOCK_PRICE_OWNERSHIP: 'Price sync is paused. Check price sync ownership before relisting.',
+  RESTOCK_PRICE_TERMS: 'Check the pricing rules, discount and Best Offer thresholds in Seller Hub before changing the price.',
+  RESTOCK_PRICE_APPROVAL_CHANGED: 'The price changed after review. Refresh Listings and start a new review.',
   RESTOCK_OFFER_STOCK: 'Could not verify eBay stock. Check the available quantity and listing status in Seller Hub.',
   REALIGN_OWNERSHIP_NOT_ESTABLISHED: 'Inventory or relisting is paused. Check sync ownership before relisting.',
   REALIGN_INTENT_IN_FLIGHT: 'An earlier relist is unconfirmed. Check this SKU in Seller Hub and leave the existing offer in place.',
@@ -42,10 +45,15 @@ const refusals: Record<string, string> = {
 
 // These stages describe a possible write. They can never reopen confirmation.
 const pendingStages = new Set([
+  'RESTOCK_PRICE_UNCONFIRMED',
   'RESTOCK_STOCK_UNCONFIRMED', 'RESTOCK_PUBLISH_UNCONFIRMED', 'RESTOCK_LIVE_UNCONFIRMED',
 ]);
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+function validCents(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value < 1_000_000_000_000;
+}
 
 function previousUnverified(res: Response, tooSoon = false): void {
   res.status(409).json({
@@ -58,7 +66,7 @@ function previousUnverified(res: Response, tooSoon = false): void {
 
 // Called only after the publish route has verified the exact Shopify session.
 export async function publishRetainedOffer(input: Readonly<{
-  body: { restockOffer: unknown; verifyPrevious?: unknown };
+  body: { restockOffer: unknown; verifyPrevious?: unknown; approvedEbayPriceCents?: unknown };
   actorId: string;
   argv: readonly string[] | null;
   runStep: StepRunner;
@@ -67,8 +75,12 @@ export async function publishRetainedOffer(input: Readonly<{
   const { argv, runStep, refreshCatalog, body } = input;
   const target = parseRestockTarget(body.restockOffer);
   const verify = Object.hasOwn(body, 'verifyPrevious');
-  if (!target || Object.keys(body).length !== (verify ? 2 : 1)
+  const reprice = Object.hasOwn(body, 'approvedEbayPriceCents');
+  const approved = body.approvedEbayPriceCents;
+  if (!target || (verify && reprice) || Object.keys(body).length !== (verify || reprice ? 2 : 1)
     || (verify && (body.verifyPrevious !== true || target.status !== 'UNPUBLISHED'))
+    || (reprice && (target.status !== 'UNPUBLISHED' || !validCents(approved)
+      || approved === Math.round(Number(target.price) * 100)))
     || Object.keys(body.restockOffer as object).length !== Object.keys(target).length) {
     res.status(400).json({ error: 'The exact offer and Shopify stock are required.', code: 'RELIST_INVALID' });
     return;
@@ -89,6 +101,7 @@ export async function publishRetainedOffer(input: Readonly<{
     const { json } = await runStep([
       ...argv, '--restock-target', JSON.stringify({ ...target, actorDigest }),
       ...(verify ? ['--verify-previous-restock'] : []),
+      ...(reprice ? ['--approved-ebay-price-cents', String(approved)] : []),
     ]);
     if (verify) {
       if (json?.command === 'verify-previous-restock' && json.status === 'verified-absent'
@@ -100,17 +113,20 @@ export async function publishRetainedOffer(input: Readonly<{
       return;
     }
     if (json?.status === 'denied' && typeof json.code === 'string' && Object.hasOwn(refusals, json.code)) {
-      let reason = refusals[json.code];
+      // A stale approval never doubles as another price quote.
+      const code = reprice && json.code === 'RESTOCK_PRICE_CHANGED' ? 'RESTOCK_PRICE_APPROVAL_CHANGED' : json.code;
+      let reason = refusals[code];
       const cents = json.ebayPriceCents;
-      if (json.code === 'RESTOCK_PRICE_CHANGED' && typeof cents === 'number'
-        && Number.isSafeInteger(cents) && cents > 0 && cents < 1_000_000_000_000) {
+      let ebayPriceCents: number | undefined;
+      if (code === 'RESTOCK_PRICE_CHANGED' && validCents(cents)) {
         const ebay = usd.format(cents / 100);
         const shopify = usd.format(Number(target.price));
+        if (target.status === 'UNPUBLISHED' && ebay !== shopify) ebayPriceCents = cents;
         reason = ebay === shopify
           ? 'The price check was inconsistent. Refresh Listings and verify both prices.'
           : `The eBay offer is ${ebay} and Shopify is ${shopify}. Review both prices before relisting.`;
       }
-      res.status(409).json({ error: `No relist was sent. ${reason}`, code: json.code });
+      res.status(409).json({ error: `No relist was sent. ${reason}`, code, ebayPriceCents });
       return;
     }
     if (json?.command === 'restock-offer' && json.sku === target.sku && json.offerId === target.offerId) {

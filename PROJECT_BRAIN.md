@@ -613,6 +613,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-29 price review on a returned item
+
+The returned Sony lens exposed a second issue. A retained, unpublished offer can still have its previous sale price after Shopify changes. The [restock procedure](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns) now offers explicit price review. Inventory and price each get a separate approval, attempt and verified outcome. Scheduled behavior and active listing price sync are unchanged. Tests cover simulated eBay responses with a temporary audit store. The operator must confirm the two prices and check the resulting listing in Seller Hub to establish live success.
+
 ### 2026-12-29 retained offer recovery
 
 The old quantity operation could fail before publishing an unpublished offer, leaving an unresolved attempt. The [restock procedure](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns) separates SKU stock from offer quantity and adds an explicit verification action. The original exact offer identity still blocks duplicate attempts. Integration tests exercise recovery with a real temporary audit store and simulated eBay responses. A live sale or return still needs a matching Seller Hub listing, price and quantity readback to establish provider success.
@@ -951,3 +955,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L155 (2026-12-28, buyer-selected shipping).** The [eBay Fulfillment order](https://developer.ebay.com/api-docs/sell/fulfillment/types/sel%3AOrder) carries the selected service in `fulfillmentStartInstructions[].shippingStep.shippingServiceCode`. It can be present without `shipTo`. Read it only on the fresh order and use the approved labels in `src/order-import-admin/shipping-service.ts`. The shipping amount, estimated arrival and eventual tracking carrier do not identify the purchased service.
 
 - **L156 (2026-12-29, relisting).** [eBay PriceQuantity](https://developer.ebay.com/api-docs/sell/inventory/types/slr:PriceQuantity) limits the offers array to published offers. For an unpublished offer, update SKU stock separately and use [updateOffer](https://developer.ebay.com/api-docs/sell/inventory/resources/offer/methods/updateOffer) only if the allocation still differs. It replaces the entire offer. Preserve all supported settings from the exact live detail and stop on unknown terms. An unpublished detail can omit listing history. Require independent evidence from the exact fresh catalog before accepting that omission. An expired approval alone never proves publication failed.
+
+- **L157 (2026-12-29, relist price).** An offer kept after a sale can have a different price from the returned item in Shopify. A preflight refusal makes no change. Bind a new approval to both prices and the original offer, then verify stock and the price before publication. If a price change times out, compare two fresh readings against the original and intended amounts. A third amount or incomplete evidence leaves the attempt unresolved.

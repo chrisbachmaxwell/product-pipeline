@@ -56,6 +56,8 @@ To check a published item, open Listings, search for its SKU and look for Best o
     sort_order: 40,
     answer: `Verify the cancellation or return, check Seller Hub for an active listing and confirm that Shopify shows the item as active with stock available. If the listing is already active, leave it in place. Otherwise, open Listings, choose All and search for the SKU. Select Relist, then Relist on eBay. Check the previous listing number, price and quantity before choosing Confirm relist.
 
+If the unpublished offer still has an old price, compare the two prices shown. If the Shopify price is correct, select Use Shopify price and relist. Review the SKU, quantity and price change, then choose Confirm price change and relist. If the price is wrong, cancel. ProductPipeline checks the new price on the existing offer before publishing.
+
 ProductPipeline restores stock on a published offer or republishes the verified previous offer. Wait for the active listing confirmation. If the result is uncertain, check eBay Seller Hub for the SKU before taking further action.
 
 If the offer is still unpublished and the last attempt is unconfirmed, wait at least 10 minutes after it finished. Select Verify previous relist. This only checks the offer. If the check succeeds, review the details and confirm the relist separately. If it stays blocked, leave the original offer in place for review.

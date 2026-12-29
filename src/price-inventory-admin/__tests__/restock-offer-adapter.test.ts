@@ -190,6 +190,127 @@ describe('restoring stock on a verified unpublished offer', () => {
   });
 });
 
+describe('approved price changes on a retained offer', () => {
+  const usd = (value: string) => ({ value, currency: 'USD' });
+  const approval = {
+    ...ended, listingStatus: 'OUT_OF_STOCK', catalogHistoryVerified: true,
+    approvedEbayPriceCents: 82995, price: usd('749.95'),
+  } as const;
+  const change = { ...approval, quantity: 1 };
+  const best = { bestOfferEnabled: true, autoAcceptPrice: usd('724.95'), autoDeclinePrice: usd('699.95') };
+  const terms = {
+    availableQuantity: 1, pricingSummary: { price: usd('829.9500') },
+    categoryId: '3323', merchantLocationKey: 'main', includeCatalogProductDetails: false,
+    listingDescription: 'Original description', hideBuyerDetails: false,
+    listingPolicies: {
+      fulfillmentPolicyId: '111', paymentPolicyId: '222', returnPolicyId: '333', bestOfferTerms: best,
+    },
+  };
+  const original = { ...offer, ...terms, listing: { ...offer.listing, listingStatus: 'OUT_OF_STOCK' } };
+  const permit = () => {};
+
+  it('preflights at zero, then changes only the approved USD price after stock returns', async () => {
+    const zero = { ...original, availableQuantity: 0 };
+    const { adapter, calls } = fixture(
+      page(zero), zero, { ...item, availability: { shipToLocationAvailability: { quantity: 0 } } },
+      page({ ...original, pricingSummary: undefined }), { ...original, listing: undefined }, item,
+      new Response(null, { status: 204 }),
+    );
+    await adapter.verifyRestockOffer(approval);
+    const checks: number[] = [];
+    await adapter.updateUnpublishedPrice(change, () => { checks.push(calls.length); });
+    expect(checks).toEqual([6]);
+    expect(calls.map(c => c.init.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'GET', 'GET', 'PUT']);
+    expect(calls[6]!.url).toBe('https://api.ebay.com/sell/inventory/v1/offer/' + target.offerId);
+    expect(JSON.parse(String(calls[6]!.init.body))).toStrictEqual({
+      ...terms, pricingSummary: { price: usd('749.95') },
+    });
+  });
+
+  it('requires the exact old price on the offer and on every summary supplying it', async () => {
+    for (const value of ['829.94', '749.95']) {
+      const changed = { ...original, pricingSummary: { price: usd(value) } };
+      for (const records of [[page(changed)], [page(original), changed]]) {
+        const { adapter, calls } = fixture(...records);
+        await expect(adapter.updateUnpublishedPrice(change, permit))
+          .rejects.toMatchObject({ reason: 'RESTOCK_PRICE_APPROVAL_CHANGED' });
+        expect(calls.every(c => c.init.method === 'GET')).toBe(true);
+      }
+    }
+    const missing = fixture(page(original), { ...original, pricingSummary: {} });
+    await expect(missing.adapter.verifyRestockOffer(approval))
+      .rejects.toMatchObject({ reason: 'RESTOCK_PRICE_MISSING' });
+    const ordinary = fixture(page(original));
+    await expect(ordinary.adapter.verifyRestockOffer({ ...approval, approvedEbayPriceCents: undefined }))
+      .rejects.toMatchObject({ reason: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 82995 });
+  });
+
+  it('never changes competing price terms or Best Offer thresholds', async () => {
+    const policy = (bestOfferTerms: unknown) => ({ listingPolicies: { ...terms.listingPolicies, bestOfferTerms } });
+    for (const patch of [
+      policy({ ...best, autoAcceptPrice: usd('749.95') }),
+      policy({ ...best, autoDeclinePrice: usd('760') }),
+      policy({ ...best, autoDeclinePrice: usd('724.95') }),
+      policy({ ...best, autoAcceptPrice: { value: '701.99', currency: 'CAD' } }),
+      policy({ ...best, autoAcceptPrice: usd('100.001') }),
+      { pricingSummary: { ...terms.pricingSummary, minimumAdvertisedPrice: usd('600') } },
+      { pricingSummary: { ...terms.pricingSummary, originalRetailPrice: usd('900') } },
+      { pricingSummary: { ...terms.pricingSummary, auctionStartPrice: usd('650') } },
+      { pricingSummary: { ...terms.pricingSummary, discount: true } },
+    ]) {
+      const unsafe = { ...original, ...patch };
+      const { adapter, calls } = fixture(page(unsafe), page(original), unsafe);
+      await expect(adapter.verifyRestockOffer(approval)).rejects.toMatchObject({ reason: 'RESTOCK_PRICE_TERMS' });
+      await expect(adapter.updateUnpublishedPrice(change, permit)).rejects.toMatchObject({ reason: 'RESTOCK_PRICE_TERMS' });
+      expect(calls.every(c => c.init.method === 'GET')).toBe(true);
+    }
+  });
+
+  it('rejects ambiguous, changed, held or unstocked targets before any PUT', async () => {
+    for (const records of [
+      [{ ...page(original), total: 2 }],
+      [page(original), { ...original, offerId: '111' }],
+      [page(original), { ...original, listing: { ...original.listing, listingOnHold: true } }],
+      [page(original), { ...original, status: 'PUBLISHED' }],
+      [page(original), { ...original, availableQuantity: undefined }],
+      [page(original), { ...original, availableQuantity: 0 }],
+      [page(original), original, { ...item, availability: { shipToLocationAvailability: { quantity: 0 } } }],
+    ]) {
+      const { adapter, calls } = fixture(...records);
+      await expect(adapter.updateUnpublishedPrice(change, permit)).rejects.toMatchObject(failedRead);
+      expect(calls.every(c => c.init.method === 'GET')).toBe(true);
+    }
+  });
+
+  it('rejects malformed approvals and mixing price approval into a stock update', async () => {
+    const { adapter, calls } = fixture();
+    for (const bad of [
+      { ...change, status: 'PUBLISHED' as const }, { ...change, catalogHistoryVerified: undefined },
+      { ...change, approvedEbayPriceCents: 0 }, { ...change, approvedEbayPriceCents: 82995.5 },
+      { ...change, quantity: 0 }, { ...change, price: usd('749.951') },
+      { ...change, price: { ...change.price, currency: 'CAD' } },
+    ]) {
+      await expect(adapter.updateUnpublishedPrice(bad, permit)).rejects.toMatchObject({
+        code: 'ALIGN_DISPATCH_TARGET_INVALID',
+      });
+    }
+    await expect(adapter.restoreUnpublishedStock(change)).rejects.toMatchObject({
+      code: 'ALIGN_DISPATCH_TARGET_INVALID',
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('stops on a paused writer or uncertain PUT without replaying the request', async () => {
+    const { adapter, calls } = fixture(page(original), original, item);
+    await expect(adapter.updateUnpublishedPrice(change, () => { throw new Error('paused'); })).rejects.toThrow('paused');
+    expect(calls).toHaveLength(3);
+    const failed = fixture(page(original), original, item, new Error('private'));
+    await expect(failed.adapter.updateUnpublishedPrice(change, permit))
+      .rejects.toMatchObject({ code: 'ALIGN_DISPATCH_WRITE_FAILED' });
+    expect(failed.calls.map(c => c.init.method)).toEqual(['GET', 'GET', 'GET', 'PUT']);
+  });
+});
+
 describe('retained inventory offer verification', () => {
   it.each([
     ['UNPUBLISHED', 'ENDED'],

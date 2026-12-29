@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LISTING_DRAFT_SCOPE } from '../../listing-control-config.js';
 import { buildListingLifecycleAdminProgram } from '../../listing-lifecycle-admin/program.js';
-import { createMigrationStore, deriveScopeKey, openMigrationStoreReadOnly } from '../../migration-store/index.js';
+import { createMigrationStore, deriveScopeKey, openMigrationStore, openMigrationStoreReadOnly } from '../../migration-store/index.js';
 import { buildLiveListingCatalogSnapshot } from '../../server/live-listing-catalog.js';
 import type { RestockApproval } from '../../shared/restock-offer.js';
 import { createPriceInventoryDispatchAdapter } from '../dispatch-adapter.js';
@@ -22,8 +23,15 @@ const target: RestockApproval = {
   listingId: '147000000001', status: 'UNPUBLISHED', listingStatus: 'ENDED',
   quantity: 1, price: '185.15', actorDigest: 'a'.repeat(64),
 };
+const sony: RestockApproval = {
+  ...target, sku: 'SONY-U111', listingStatus: 'OUT_OF_STOCK', price: '749.95',
+};
 
 async function setup(opts: {
+  sony?: boolean;
+  pricePaused?: boolean;
+  pausePriceAfterStock?: boolean;
+  priceTimeout?: 'before' | 'after';
   published?: boolean;
   lifecyclePaused?: boolean;
   inventoryPaused?: boolean;
@@ -43,9 +51,11 @@ async function setup(opts: {
   roots.push(root);
   const databasePath = path.join(root, 'state.sqlite');
   const beliefPath = path.join(root, 'belief.sqlite');
+  const base = opts.sony ? sony : target;
   const approved: RestockApproval = opts.published
-    ? { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' } : target;
+    ? { ...base, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' } : base;
   const { sku, offerId, listingId, price } = approved;
+  let providerPrice = opts.providerPrice ?? (opts.sony ? '829.95' : price);
   const newId = opts.published ? listingId : '147000000002';
   let time = Date.parse('2026-12-15T19:00:00.000Z');
   const now = () => new Date(time++);
@@ -55,12 +65,25 @@ async function setup(opts: {
   const write = (s: string) => { output.push(JSON.parse(s)); };
   const io = { stdout: write, stderr: write, setExitCode: () => undefined };
   const evidence = 'sha256:' + '2'.repeat(64);
-  if (!opts.inventoryPaused) {
+  for (const responsibility of ['inventory', 'price']) {
+    if (responsibility === 'inventory' ? opts.inventoryPaused : !opts.sony) continue;
     await buildPriceInventoryAdminProgram({ now, io }).parseAsync(['establish-ownership',
-      ...args, '--responsibility', 'inventory', '--baseline-evidence', evidence,
+      ...args, '--responsibility', responsibility, '--baseline-evidence', evidence,
       '--mc-disabled-evidence', 'sha256:' + '3'.repeat(64)], { from: 'user' });
     expect(output.at(-1)?.status).toBe('established');
   }
+  const pausePrice = () => {
+    const db = openMigrationStore({ databasePath, expectedScope: scope });
+    const at = now().toISOString();
+    try {
+      db.recordOwnershipVersion({
+        responsibility: 'price', version: 4, owner: 'paused', singleWriterVerified: true,
+        evidenceDigest: evidence, effectiveAtUtc: at, recordedAtUtc: at,
+        audit: { eventId: 'pause-price', occurredAtUtc: at },
+      });
+    } finally { db.close(); }
+  };
+  if (opts.pricePaused) pausePrice();
   if (!opts.lifecyclePaused) {
     await buildListingLifecycleAdminProgram({ now, io }).parseAsync(['establish-ownership',
       ...args, '--responsibility', 'listingEndRelist', '--evidence-digest', evidence], { from: 'user' });
@@ -68,6 +91,9 @@ async function setup(opts: {
   }
 
   const writes: string[] = [];
+  const putPrices: string[] = [];
+  let priceReadBack = false;
+  let priceTimeout = opts.priceTimeout;
   let available = opts.alreadyStocked ? 1 : 0;
   let stock = available;
   let checking = false;
@@ -96,11 +122,12 @@ async function setup(opts: {
           waitingForQuantity = false;
           throw new Error('quantity delayed');
         }
+        if (!live && price === providerPrice && putPrices.includes(price)) priceReadBack = true;
         const sparse = opts.partialSummary && !isDetail;
         const offer = {
           sku, offerId, format: 'FIXED_PRICE', marketplaceId: 'EBAY_US',
           status: live ? 'PUBLISHED' : approved.status, availableQuantity: available,
-          pricingSummary: sparse ? undefined : { price: { value: opts.providerPrice ?? price, currency: 'USD' } },
+          pricingSummary: sparse ? undefined : { price: { value: providerPrice, currency: 'USD' } },
           categoryId: '3323', merchantLocationKey: 'main', includeCatalogProductDetails: false,
           listingPolicies: { fulfillmentPolicyId: '123', paymentPolicyId: '234', returnPolicyId: '345' },
           listing: !live && !opts.published && (opts.missingHistory || (sparse && !String(url).includes('marketplace_id=EBAY_US')))
@@ -129,17 +156,33 @@ async function setup(opts: {
       }
       if (isDetail && init?.method === 'PUT') {
         expect(stock).toBe(1);
-        expect(JSON.parse(String(init.body))).toEqual({
+        const body = JSON.parse(String(init.body));
+        const repricing = body.pricingSummary.price.value !== providerPrice;
+        putPrices.push(body.pricingSummary.price.value);
+        expect(body).toEqual({
           categoryId: '3323', merchantLocationKey: 'main', includeCatalogProductDetails: false,
           listingPolicies: { fulfillmentPolicyId: '123', paymentPolicyId: '234', returnPolicyId: '345' },
-          availableQuantity: 1, pricingSummary: { price: { value: opts.providerPrice ?? price, currency: 'USD' } },
+          availableQuantity: 1, pricingSummary: { price: { value: repricing ? price : providerPrice, currency: 'USD' } },
         });
+        if (repricing) {
+          expect(available).toBe(1);
+          if (priceTimeout !== 'before') providerPrice = price;
+          if (priceTimeout) {
+            priceTimeout = undefined;
+            throw new Error('price update timeout');
+          }
+        }
         available = 1;
+        if (opts.pausePriceAfterStock && !repricing) pausePrice();
         return new Response(null, { status: 204 });
       }
       if (pathname.endsWith('/offer/' + offerId + '/publish')) {
         expect(stock).toBe(1);
         expect(available).toBe(1);
+        if (opts.sony) {
+          expect(providerPrice).toBe(price);
+          if (putPrices.includes(price)) expect(priceReadBack).toBe(true);
+        }
         live = true;
         if (opts.uncertain === 'publish') throw new Error('timeout');
         return Response.json({ listingId: newId });
@@ -155,7 +198,7 @@ async function setup(opts: {
       observedAtUtc,
       shopifyVariants: [{
         variantId, sku, productId: 'gid://shopify/Product/112211', productStatus: 'ACTIVE',
-        title: 'Used camera backpack', variantTitle: 'Default Title', primaryImageUrl: null,
+        title: opts.sony ? 'Used Sony camera' : 'Used camera backpack', variantTitle: 'Default Title', primaryImageUrl: null,
         productTags: opts.hold ? ['no-ebay'] : [], imageCount: 1,
         available: 1, price: { amount: price, currency: 'USD' },
       }],
@@ -180,7 +223,7 @@ async function setup(opts: {
       },
     });
   };
-  const run = async (changes: Partial<RestockApproval> | null = {}, verify = false) => {
+  const run = async (changes: Partial<RestockApproval> | null = {}, verify = false, oldCents?: string) => {
     checking = verify;
     checkReads = 0;
     await buildPriceInventoryAdminProgram({
@@ -190,13 +233,24 @@ async function setup(opts: {
       '--belief-store', beliefPath, '--relist-on-restock', '--end-at-zero', '--suspected-only',
       ...(changes === null ? [] : ['--restock-target', JSON.stringify({ ...approved, ...changes })]),
       ...(verify ? ['--verify-previous-restock'] : []),
+      ...(oldCents === undefined ? [] : ['--approved-ebay-price-cents', oldCents]),
     ], { from: 'user' });
     const db = openMigrationStoreReadOnly({ databasePath, expectedScope: scope });
     try { db.verifyAuditChain(); } finally { db.close(); }
     return output.at(-1)!;
   };
   return {
-    run, writes, newId, checkReads: () => checkReads,
+    run, writes, newId, putPrices, checkReads: () => checkReads,
+    setProviderPrice: (value: string) => { providerPrice = value; },
+    attempts: () => {
+      const db = new Database(databasePath, { readonly: true });
+      try {
+        return db.prepare(`SELECT job.responsibility, resolution.resolution FROM execution_jobs job
+          JOIN intent_attempts attempt ON attempt.job_id = job.job_id
+          LEFT JOIN attempt_resolutions resolution ON resolution.attempt_id = attempt.attempt_id
+          ORDER BY job.reserved_epoch_ms`).all();
+      } finally { db.close(); }
+    },
     elapse: () => { time += 3_600_000; },
     markEnded: () => {
       const beliefs = openQuantityBeliefStore(beliefPath);
@@ -206,6 +260,120 @@ async function setup(opts: {
     resetProviderAfterExpiry: () => { time += 3_600_000; live = false; available = 0; stock = 0; },
   };
 }
+
+describe('using the Shopify price on a retained unpublished offer', () => {
+  const offer = '/sell/inventory/v1/offer/' + sony.offerId;
+  const stock = '/sell/inventory/v1/bulk_update_price_quantity';
+  const pending = { status: 'pending', code: 'RESTOCK_PRICE_UNCONFIRMED' };
+  const approved = '82995';
+
+  it('keeps ordinary relist and scheduled restock read-only on a mismatch, then changes only the confirmed price', async () => {
+    const world = await setup({ sony: true });
+    world.markEnded();
+    expect(await world.run(null)).toMatchObject({ failed: 1, relisted: 0, externalCommerceWritesAttempted: 0 });
+    expect(await world.run()).toMatchObject({
+      status: 'denied', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 82995,
+    });
+    expect(world.writes).toEqual([]);
+    expect(world.attempts()).toEqual([]);
+    expect(await world.run({}, false, approved)).toMatchObject({
+      command: 'restock-offer', status: 'verified', listingId: world.newId,
+    });
+    expect(world.writes).toEqual([stock, offer, offer, offer + '/publish']);
+    expect(world.putPrices).toEqual(['829.95', '749.95']);
+    expect(world.attempts()).toEqual([
+      { responsibility: 'inventory', resolution: 'resolved_existing' },
+      { responsibility: 'price', resolution: 'resolved_existing' },
+    ]);
+    expect(await world.run({}, false, approved)).toMatchObject({ status: 'denied' });
+    expect(world.writes).toHaveLength(4);
+  });
+
+  it('refuses malformed, equal, untargeted or verification-only approvals before changing stock', async () => {
+    const world = await setup({ sony: true });
+    world.markEnded();
+    for (const cents of ['0', '-1', '82.995', '82995.00', '82995x', '1e3', '1000000000000', '74995']) {
+      expect(await world.run({}, false, cents)).toMatchObject({ status: 'denied' });
+    }
+    expect(await world.run(null, false, approved)).toMatchObject({ status: 'denied' });
+    expect(await world.run({}, true, approved)).toMatchObject({ status: 'denied' });
+    expect(await world.run({ price: '725.00' }, false, approved)).toMatchObject({ status: 'denied' });
+    expect(world.writes).toEqual([]);
+    expect(world.attempts()).toEqual([]);
+    const published = await setup({ sony: true, published: true });
+    expect(await published.run({}, false, approved)).toMatchObject({ status: 'denied' });
+    expect(published.writes).toEqual([]);
+    expect(published.attempts()).toEqual([]);
+  });
+
+  it('requires current price ownership and a fresh match to the approved eBay price', async () => {
+    const paused = await setup({ sony: true, pricePaused: true });
+    expect(await paused.run({}, false, approved)).toMatchObject({ status: 'denied', code: 'RESTOCK_PRICE_OWNERSHIP' });
+    expect(paused.writes).toEqual([]);
+    expect(paused.attempts()).toEqual([]);
+    const world = await setup({ sony: true });
+    expect(await world.run()).toMatchObject({ code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 82995 });
+    for (const price of ['819.95', '749.95']) {
+      world.setProviderPrice(price);
+      expect(await world.run({}, false, approved)).toMatchObject({
+        status: 'denied', code: 'RESTOCK_PRICE_APPROVAL_CHANGED',
+      });
+    }
+    expect(world.writes).toEqual([]);
+    expect(world.attempts()).toEqual([]);
+  });
+
+  it('can verify a stopped relist after price ownership pauses between stock and price updates', async () => {
+    const world = await setup({ sony: true, pausePriceAfterStock: true });
+    expect(await world.run({}, false, approved)).toMatchObject({ status: 'pending' });
+    expect(world.attempts()).toEqual([{ responsibility: 'inventory', resolution: null }]);
+    world.elapse();
+    expect(await world.run({}, true)).toMatchObject({ status: 'verified-absent' });
+    expect(world.checkReads()).toBe(2);
+    expect(world.attempts()).toEqual([{ responsibility: 'inventory', resolution: 'confirmed_missing' }]);
+    expect(world.writes).toEqual([stock, offer]);
+    expect(world.putPrices).toEqual(['829.95']);
+  });
+
+  it.each(['before', 'after'] as const)('checks an uncertain PUT %s it takes effect without replaying it', async priceTimeout => {
+    const world = await setup({ sony: true, priceTimeout });
+    expect(await world.run({}, false, approved)).toMatchObject(pending);
+    expect(world.writes).toEqual([stock, offer, offer]);
+    expect(world.putPrices).toEqual(['829.95', '749.95']);
+    expect(world.attempts()).toEqual([
+      { responsibility: 'inventory', resolution: null }, { responsibility: 'price', resolution: null },
+    ]);
+    expect(await world.run({}, true)).toMatchObject({ code: 'RESTOCK_WAIT_FOR_VERIFICATION' });
+    world.elapse();
+    const retryApproval = priceTimeout === 'before' ? approved : undefined;
+    expect(await world.run({}, false, retryApproval)).toMatchObject({ code: 'REALIGN_INTENT_IN_FLIGHT' });
+    expect(await world.run({ actorDigest: 'b'.repeat(64) }, true)).toMatchObject({
+      command: 'verify-previous-restock', status: 'verified-absent',
+    });
+    expect(world.checkReads()).toBe(2);
+    expect(world.attempts()).toEqual([
+      { responsibility: 'inventory', resolution: 'confirmed_missing' },
+      { responsibility: 'price', resolution: priceTimeout === 'before' ? 'confirmed_missing' : 'resolved_existing' },
+    ]);
+    expect(world.writes).toEqual([stock, offer, offer]);
+    expect(await world.run({}, false, retryApproval)).toMatchObject({ status: 'verified' });
+    expect(world.writes.slice(3)).toEqual(priceTimeout === 'before' ? [offer, offer + '/publish'] : [offer + '/publish']);
+  });
+
+  it.each(['third price', 'failed second read'])('keeps both jobs blocked on %s', async reason => {
+    const world = await setup({ sony: true, priceTimeout: 'before', failSecondCheck: reason === 'failed second read' });
+    expect(await world.run({}, false, approved)).toMatchObject(pending);
+    world.elapse();
+    if (reason === 'third price') world.setProviderPrice('799.95');
+    expect(await world.run({}, true)).toMatchObject({ status: 'denied' });
+    expect(world.attempts()).toEqual([
+      { responsibility: 'inventory', resolution: null }, { responsibility: 'price', resolution: null },
+    ]);
+    expect(await world.run({}, false, reason === 'third price' ? '79995' : approved))
+      .toMatchObject({ code: 'REALIGN_INTENT_IN_FLIGHT' });
+    expect(world.writes).toEqual([stock, offer, offer]);
+  });
+});
 
 describe('relisting a restocked eBay sale', () => {
   it.each([false, true])('restores the exact offer without an end marker, published=%s', async published => {

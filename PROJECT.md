@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-29: Confirm a changed price when relisting a return
+
+When the previous unpublished offer still has an old eBay price, Listings shows both amounts and lets the operator choose **Use Shopify price and relist**. A separate confirmation authorizes that one price change and relist. The CLI rechecks the exact offer, stock, price and seller policies, verifies the new price before publishing and checks the live result. Scheduled restocks still stop on a mismatch. See [relisting steps](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns).
+
 ### 2026-12-29: Restore stock on an unpublished eBay offer
 
 Relist now checks the exact retained offer and restores only the stock levels that need a change. For unpublished offers it updates the inventory item separately, preserves the original offer terms and verifies both quantities before publishing. Published out-of-stock offers stay on the quantity-only path. The app distinguishes a busy publisher or failed initial read from a possible write. **Verify previous relist** can reconcile a stale attempt after two successful reads with no eBay changes. A new relist requires separate confirmation. See [restocking steps](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns).

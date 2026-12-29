@@ -127,6 +127,7 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
       ...['--relist-on-restock', '--confirm-sweep', '--belief-store'].map(flag => armed.filter(arg => arg !== flag)),
       [...armed, '--'], [...armed, '--restock-target={}'],
       [...armed, '--verify-previous-restock'], [...armed, '--verify-previous-restock=true'],
+      [...armed, '--approved-ebay-price-cents', '82995'], [...armed, '--approved-ebay-price-cents=82995'],
     ]) {
       const h = harness(argv);
       expect(await h.request()).toMatchObject({ status: 409, body: { code: 'RELIST_DISABLED' } });
@@ -229,7 +230,7 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
     expect(h.runStep).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['RESTOCK_STOCK_UNCONFIRMED', 'RESTOCK_PUBLISH_UNCONFIRMED', 'RESTOCK_LIVE_UNCONFIRMED'])(
+  it.each(['RESTOCK_PRICE_UNCONFIRMED', 'RESTOCK_STOCK_UNCONFIRMED', 'RESTOCK_PUBLISH_UNCONFIRMED', 'RESTOCK_LIVE_UNCONFIRMED'])(
     'returns only the pending stage for the matching offer (%s)', async code => {
       const h = harness();
       h.runStep.mockResolvedValue({ json: {
@@ -303,6 +304,9 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
     ['RESTOCK_OFFER_HOLD', 'restrictions'],
     ['RESTOCK_PRICE_MISSING', 'valid USD price'],
     ['RESTOCK_PRICE_CHANGED', 'differs from Shopify'],
+    ['RESTOCK_PRICE_OWNERSHIP', 'Price sync is paused'],
+    ['RESTOCK_PRICE_TERMS', 'discount and Best Offer thresholds'],
+    ['RESTOCK_PRICE_APPROVAL_CHANGED', 'start a new review'],
     ['RESTOCK_OFFER_STOCK', 'available quantity'],
   ])('explains the pre-dispatch refusal %s without exposing provider text', async (code, guidance) => {
     const h = harness();
@@ -326,11 +330,69 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
     expect(await h.request({ ...target, price: '185.1' })).toEqual({
       status: 409,
       body: {
-        code: 'RESTOCK_PRICE_CHANGED',
+        code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 12005,
         error: 'No relist was sent. The eBay offer is $120.05 and Shopify is $185.10. Review both prices before relisting.',
       },
     });
     expect(h.runStep).toHaveBeenCalledTimes(1);
+  });
+
+  it('quotes an unpublished out-of-stock offer and only sends the old price after separate approval', async () => {
+    const h = harness();
+    const offer = { ...target, listingStatus: 'OUT_OF_STOCK', price: '749.95' };
+    h.runStep.mockResolvedValueOnce({ json: {
+      status: 'denied', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 82995, shopifyPrice: 'private',
+    } });
+    expect(await h.request(offer)).toMatchObject({
+      status: 409, body: {
+        code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 82995, error: expect.stringContaining('$829.95 and Shopify is $749.95'),
+      },
+    });
+    const actorDigest = createHash('sha256').update(session.actorId).digest('hex');
+    const args = [...armed, '--restock-target', JSON.stringify({ ...offer, actorDigest })];
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+    expect(h.runStep).toHaveBeenNthCalledWith(1, args);
+    expect(await h.request(offer, route, 'POST', 'session', { approvedEbayPriceCents: 82995 })).toEqual({
+      status: 200, body: { status: 'verified', listingId: verified.listingId },
+    });
+    expect(h.runStep).toHaveBeenCalledTimes(2);
+    expect(h.runStep).toHaveBeenNthCalledWith(2, [...args, '--approved-ebay-price-cents', '82995']);
+  });
+
+  it('rejects malformed, equal, mixed, nested and published approvals before the CLI', async () => {
+    const h = harness();
+    const approval = { approvedEbayPriceCents: 82995 };
+    for (const approvedEbayPriceCents of ['82995', {}, null, true, -1, 0, 1.2, 1e12, 18515]) {
+      expect(await h.request(target, route, 'POST', 'session', { approvedEbayPriceCents }))
+        .toMatchObject({ status: 400, body: { code: 'RELIST_INVALID' } });
+    }
+    for (const extra of [
+      { ...approval, verifyPrevious: true }, { ...approval, price: '1' }, { ...approval, actorDigest: 'a'.repeat(64) },
+      { ...approval, restockOffer: undefined, catalogId: target.catalogId, sku: target.sku },
+    ]) {
+      expect(await h.request(target, route, 'POST', 'session', extra)).toMatchObject({ status: 400 });
+    }
+    const published = { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' };
+    expect(await h.request(published, route, 'POST', 'session', approval)).toMatchObject({ status: 400 });
+    expect(await h.request({ ...target, ...approval })).toMatchObject({ status: 400 });
+    expect(await h.request(target, route, 'POST', 'expired', approval)).toMatchObject({ status: 401 });
+    expect(h.runStep).not.toHaveBeenCalled();
+  });
+
+  it('never authorizes price changes on a published offer or reuses an outdated approval', async () => {
+    const h = harness();
+    h.runStep.mockResolvedValue({ json: {
+      status: 'denied', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 82995,
+    } });
+    const published = { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' };
+    const initial = await h.request(published);
+    expect(initial.status).toBe(409);
+    expect(initial.body).not.toHaveProperty('ebayPriceCents');
+    const changed = await h.request(target, route, 'POST', 'session', { approvedEbayPriceCents: 79995 });
+    expect(changed).toEqual({
+      status: 409, body: { code: 'RESTOCK_PRICE_APPROVAL_CHANGED', error: expect.stringContaining('start a new review') },
+    });
+    expect(h.runStep).toHaveBeenCalledTimes(2);
   });
 
   it('does not quote malformed, out-of-range or contradictory price evidence', async () => {
@@ -339,6 +401,7 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
       h.runStep.mockResolvedValue({ json: { status: 'denied', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents } });
       const result = await h.request();
       expect(result.status).toBe(409);
+      expect(result.body).not.toHaveProperty('ebayPriceCents');
       expect(result.body.error).not.toContain('$');
       if (ebayPriceCents === 18515) expect(result.body.error).toContain('inconsistent');
       expect(h.runStep).toHaveBeenCalledTimes(1);
