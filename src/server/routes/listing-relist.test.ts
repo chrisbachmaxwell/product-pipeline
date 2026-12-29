@@ -31,6 +31,9 @@ const verified = {
   command: 'restock-offer', status: 'verified', sku: target.sku,
   offerId: target.offerId, listingId: '147000000002',
 };
+const verifiedAbsent = {
+  ...verified, command: 'verify-previous-restock', status: 'verified-absent', listingId: target.listingId,
+};
 
 function harness(argv: readonly string[] | null = armed, principal: ApiPrincipal = session) {
   const runStep = vi.fn<StepRunner>().mockResolvedValue({ json: verified });
@@ -74,6 +77,7 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
   it('requires a current session bound to the exact Shopify store and actor', async () => {
     const expired = harness();
     expect((await expired.request(target, route, 'POST', 'expired')).status).toBe(401);
+    expect((await expired.request(target, route, 'POST', 'expired', { verifyPrevious: true })).status).toBe(401);
     expect(expired.runStep).not.toHaveBeenCalled();
     for (const override of [
       { kind: 'operator_api_key' as const }, { kind: 'test_mode' as const },
@@ -122,6 +126,7 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
       armed.map(arg => arg === 'quantity' ? 'price' : arg),
       ...['--relist-on-restock', '--confirm-sweep', '--belief-store'].map(flag => armed.filter(arg => arg !== flag)),
       [...armed, '--'], [...armed, '--restock-target={}'],
+      [...armed, '--verify-previous-restock'], [...armed, '--verify-previous-restock=true'],
     ]) {
       const h = harness(argv);
       expect(await h.request()).toMatchObject({ status: 409, body: { code: 'RELIST_DISABLED' } });
@@ -134,11 +139,74 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
     expect(tryAcquirePublishLock()).toBe(true);
     try {
       expect(await h.request()).toMatchObject({ status: 409, body: { code: 'PUBLISH_BUSY' } });
+      expect(await h.request(target, route, 'POST', 'session', { verifyPrevious: true }))
+        .toMatchObject({ status: 409, body: { code: 'PUBLISH_BUSY' } });
       expect(h.runStep).not.toHaveBeenCalled();
       expect(tryAcquirePublishLock()).toBe(false);
     } finally {
       releasePublishLock();
     }
+  });
+
+  it('requires explicit verification of an unpublished target and rejects extra fields before dispatch', async () => {
+    const h = harness();
+    for (const extra of [
+      { verifyPrevious: false }, { verifyPrevious: 1 }, { verifyPrevious: 'true' }, { verifyPrevious: null },
+      { verifyPrevious: true, sku: target.sku }, { verifyPrevious: true, actorDigest: 'a'.repeat(64) },
+      { verifyPrevious: true, restockOffer: undefined, catalogId: target.catalogId, sku: target.sku },
+    ]) {
+      expect(await h.request(target, route, 'POST', 'session', extra))
+        .toMatchObject({ status: 400, body: { code: 'RELIST_INVALID' } });
+    }
+    const published = { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' };
+    expect(await h.request(published, route, 'POST', 'session', { verifyPrevious: true }))
+      .toMatchObject({ status: 400, body: { code: 'RELIST_INVALID' } });
+    expect(h.runStep).not.toHaveBeenCalled();
+  });
+
+  it('verifies one matching prior attempt without initiating a relist', async () => {
+    const h = harness();
+    h.runStep.mockResolvedValue({ json: { ...verifiedAbsent, jobId: 'private' } });
+    expect(await h.request(target, route, 'POST', 'session', { verifyPrevious: true })).toEqual({
+      status: 200, body: { status: 'verified-absent', listingId: target.listingId },
+    });
+    const actorDigest = createHash('sha256').update(session.actorId).digest('hex');
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+    expect(h.runStep).toHaveBeenCalledWith([
+      ...armed, '--restock-target', JSON.stringify({ ...target, actorDigest }), '--verify-previous-restock',
+    ]);
+    expect(h.refreshCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a previous attempt blocked on any unverified or mismatched result', async () => {
+    for (const json of [
+      null, verified, { ...verifiedAbsent, command: 'restock-offer' }, { ...verifiedAbsent, status: 'verified' },
+      { ...verifiedAbsent, sku: 'OTHER' }, { ...verifiedAbsent, offerId: '888' }, { ...verifiedAbsent, listingId: '888' },
+      { status: 'denied', code: 'RESTOCK_PREVIOUS_UNVERIFIED', message: 'private' },
+      { status: 'denied', code: 'RESTOCK_READ_FAILED', detail: 'private' },
+      { status: 'pending', code: 'RESTOCK_WAIT_FOR_VERIFICATION' },
+    ]) {
+      const h = harness();
+      h.runStep.mockResolvedValue({ json });
+      expect(await h.request(target, route, 'POST', 'session', { verifyPrevious: true })).toEqual({
+        status: 409, body: { code: 'RESTOCK_PREVIOUS_UNVERIFIED', error: expect.stringContaining('Seller Hub') },
+      });
+      expect(h.runStep).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('explains the wait and keeps verification failures blocked without replaying them', async () => {
+    const h = harness();
+    h.runStep.mockResolvedValueOnce({ json: { status: 'denied', code: 'RESTOCK_WAIT_FOR_VERIFICATION' } })
+      .mockRejectedValueOnce(new Error('timeout'));
+    expect(await h.request(target, route, 'POST', 'session', { verifyPrevious: true })).toEqual({
+      status: 409, body: { code: 'RESTOCK_WAIT_FOR_VERIFICATION', error: expect.stringContaining('at least 10 minutes') },
+    });
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+    expect(await h.request(target, route, 'POST', 'session', { verifyPrevious: true })).toEqual({
+      status: 409, body: { code: 'RESTOCK_PREVIOUS_UNVERIFIED', error: expect.stringContaining('still blocked') },
+    });
+    expect(h.runStep).toHaveBeenCalledTimes(2);
   });
 
   it.each([target, { ...target, status: 'PUBLISHED', listingStatus: 'OUT_OF_STOCK' }])(
@@ -161,9 +229,27 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
     expect(h.runStep).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['RESTOCK_STOCK_UNCONFIRMED', 'RESTOCK_PUBLISH_UNCONFIRMED', 'RESTOCK_LIVE_UNCONFIRMED'])(
+    'returns only the pending stage for the matching offer (%s)', async code => {
+      const h = harness();
+      h.runStep.mockResolvedValue({ json: {
+        ...verified, status: 'pending', listingId: null, code, message: 'private detail', jobId: 'private',
+      } });
+      expect(await h.request()).toEqual({ status: 202, body: { status: 'pending', listingId: null, code } });
+      expect(h.runStep).toHaveBeenCalledTimes(1);
+      expect(h.refreshCatalog).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps missing, stale, malformed and unknown replies pending and never replays them', async () => {
+    const pending = { ...verified, status: 'pending', listingId: null, code: 'RESTOCK_STOCK_UNCONFIRMED' };
     for (const json of [
+      { ...pending, command: 'align-sweep' }, { ...pending, sku: 'OTHER-U001' },
+      { ...pending, offerId: '3333' }, { ...pending, listingId: '111' },
+      { ...pending, code: 'RESTOCK_READ_FAILED' }, { ...pending, code: 'PRIVATE_DETAIL' },
+      { ...pending, status: 'denied' },
       null, { status: 'pending' }, { status: 'denied', code: 'PRIVATE_ERROR' },
+      verifiedAbsent, { status: 'denied', code: 'RESTOCK_PREVIOUS_UNVERIFIED' },
       { status: 'pending', code: 'RESTOCK_PRICE_CHANGED', ebayPriceCents: 15900 },
       { status: 'denied', code: 'RESTOCK_UNKNOWN', ebayPriceCents: 15900 },
       { ...verified, command: 'align-sweep' }, { ...verified, sku: 'OLD-U001' },
@@ -203,6 +289,7 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
   });
 
   it.each([
+    ['RESTOCK_CATALOG_UNAVAILABLE', 'Shopify and eBay catalog'],
     ['RESTOCK_READ_FAILED', 'read the eBay offer'],
     ['RESTOCK_EBAY_AUTH', 'eBay connection'],
     ['RESTOCK_EBAY_BUSY', 'Wait a few minutes'],
@@ -212,6 +299,7 @@ describe('signed-in relisting of a single restocked eBay offer', () => {
     ['RESTOCK_OFFER_HISTORY', 'previous eBay listing ID'],
     ['RESTOCK_OFFER_STATUS', 'already live'],
     ['RESTOCK_OFFER_FORMAT', 'fixed-price offer'],
+    ['RESTOCK_OFFER_TERMS', 'listing settings in Seller Hub'],
     ['RESTOCK_OFFER_HOLD', 'restrictions'],
     ['RESTOCK_PRICE_MISSING', 'valid USD price'],
     ['RESTOCK_PRICE_CHANGED', 'differs from Shopify'],

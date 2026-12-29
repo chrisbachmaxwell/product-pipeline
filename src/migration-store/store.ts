@@ -1518,6 +1518,41 @@ class MigrationStoreImpl {
     ).get(this.scopeKey, intentKey) !== undefined;
   }
 
+  /** Read only the exact inventory attempt awaiting reconciliation, never a dispatch in progress. */
+  getUnresolvedInventoryAttempt(intentKeyInput: string): {
+    jobId: string;
+    attemptId: string;
+    evidenceDigest: Digest;
+    requiredAtUtc: string;
+  } | null {
+    this.assertOpen();
+    const intentKey = assertDigest(intentKeyInput, 'intentKey');
+    // One statement keeps the approval, latest transition and resolution in the same snapshot.
+    const rows = this.database.prepare(
+      `SELECT job.job_id, attempt.attempt_id, job.approval_evidence_digest, event.occurred_at_utc
+       FROM execution_jobs job
+       JOIN intent_attempts attempt ON attempt.job_id = job.job_id AND attempt.intent_key = job.intent_key
+       JOIN job_events event ON event.job_id = job.job_id
+       LEFT JOIN attempt_resolutions resolution ON resolution.attempt_id = attempt.attempt_id
+       WHERE job.scope_key = ? AND job.intent_key = ? AND job.responsibility = 'inventory'
+         AND event.to_state = 'reconciliation_required' AND resolution.attempt_id IS NULL
+         AND event.sequence = (
+           SELECT MAX(latest.sequence) FROM job_events latest WHERE latest.job_id = job.job_id
+         )
+       LIMIT 2`,
+    ).all(this.scopeKey, intentKey) as Array<{
+      job_id: string; attempt_id: string; approval_evidence_digest: string; occurred_at_utc: string;
+    }>;
+    if (rows.length !== 1) return null;
+    const row = rows[0]!;
+    return {
+      jobId: identifier(row.job_id, 'jobId'),
+      attemptId: identifier(row.attempt_id, 'attemptId'),
+      evidenceDigest: assertDigest(row.approval_evidence_digest, 'approvalEvidenceDigest'),
+      requiredAtUtc: timestamp(row.occurred_at_utc, 'requiredAtUtc').utc,
+    };
+  }
+
   /** Read-only approval/job state for an exact intent. Used to permit safe re-approval only after expiry. */
   getIntentApprovalState(intentKeyInput: string): {
     latestApprovalDigest: Digest | null;

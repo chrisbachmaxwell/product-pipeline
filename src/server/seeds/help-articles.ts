@@ -54,9 +54,11 @@ To check a published item, open Listings, search for its SKU and look for Best o
     question: 'How do I relist an eBay item after a canceled order?',
     category: 'eBay',
     sort_order: 40,
-    answer: `First verify the cancellation on eBay and confirm that Shopify shows the item as active with stock available. In ProductPipeline, open Listings and search for the SKU. Select Relist, then Relist on eBay. Check the previous listing number, price and quantity before choosing Confirm relist.
+    answer: `Verify the cancellation or return, check Seller Hub for an active listing and confirm that Shopify shows the item as active with stock available. If the listing is already active, leave it in place. Otherwise, open Listings, choose All and search for the SKU. Select Relist, then Relist on eBay. Check the previous listing number, price and quantity before choosing Confirm relist.
 
 ProductPipeline restores stock on a published offer or republishes the verified previous offer. Wait for the active listing confirmation. If the result is uncertain, check eBay Seller Hub for the SKU before taking further action.
+
+If the offer is still unpublished and the last attempt is unconfirmed, wait at least 10 minutes after it finished. Select Verify previous relist. This only checks the offer. If the check succeeds, review the details and confirm the relist separately. If it stays blocked, leave the original offer in place for review.
 
 If ProductPipeline confirms it sent no relist, correct the reported issue and use Check listing status to review again. If you relist directly through Seller Hub, first confirm there is no active listing. Keep the exact Shopify SKU as the custom label. Check Listings after the catalog refresh and avoid publishing a second time. A different item number can match the same SKU. Conflicting offers need review.
 

@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-28. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-29. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-29: Restore stock on an unpublished eBay offer
+
+Relist now checks the exact retained offer and restores only the stock levels that need a change. For unpublished offers it updates the inventory item separately, preserves the original offer terms and verifies both quantities before publishing. Published out-of-stock offers stay on the quantity-only path. The app distinguishes a busy publisher or failed initial read from a possible write. **Verify previous relist** can reconcile a stale attempt after two successful reads with no eBay changes. A new relist requires separate confirmation. See [restocking steps](docs/PRICE_INVENTORY_DISPATCH.md#relisting-after-stock-returns).
 
 ### 2026-12-28: Show the selected eBay shipping method in Shopify
 

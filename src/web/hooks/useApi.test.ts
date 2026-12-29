@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiClient } from './useApi.js';
+import { apiClient, SessionRejected } from './useApi.js';
 
 const origin = 'https://pipeline.example';
 const publish = { sku: 'TEST', catalogId: 'fixture', revisionDigest: 'exact-saved-revision' };
@@ -50,8 +50,24 @@ describe('Shopify API session recovery', () => {
   it('never repeats a one-shot relist request, even on a session rejection', async () => {
     const { send, idToken } = setup();
     send.mockResolvedValueOnce(authRequired());
-    await expect(apiClient.post('/listing-publish', { restockOffer: {} }, { retrySession: false })).rejects.toThrow('Reopen ProductPipeline');
+    const request = apiClient.post('/listing-publish', { restockOffer: {} }, { retrySession: false });
+    await expect(request).rejects.toThrow('Reopen ProductPipeline');
+    await expect(request).rejects.toBeInstanceOf(SessionRejected);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(idToken).not.toHaveBeenCalled();
+  });
+
+  it('does not classify provider errors or redirected requests as a pre-handler rejection', async () => {
+    const { send, idToken } = setup();
+    const redirected = Object.defineProperty(authRequired(), 'redirected', { value: true });
+    send.mockResolvedValueOnce(redirected).mockResolvedValueOnce(Response.json({
+      error: 'Provider refused', code: 'API_AUTH_REQUIRED',
+    }, { status: 401 }));
+    for (let call = 0; call < 2; call += 1) {
+      const request = apiClient.post('/listing-publish', { restockOffer: {} }, { retrySession: false });
+      await expect(request).rejects.not.toBeInstanceOf(SessionRejected);
+    }
+    expect(send).toHaveBeenCalledTimes(2);
     expect(idToken).not.toHaveBeenCalled();
   });
 
