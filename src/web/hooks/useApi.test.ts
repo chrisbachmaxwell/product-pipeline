@@ -94,6 +94,27 @@ describe('Shopify API session recovery', () => {
     expect(idToken).not.toHaveBeenCalled();
   });
 
+  it('keeps a bounded numeric price quote only for the listing publish price conflict', async () => {
+    const { send } = setup();
+    const code = 'RESTOCK_PRICE_CHANGED';
+    for (const [endpoint, status, reason, ebayPriceCents] of [
+      ['/listing-publish', 409, code, 82995],
+      ['/listing-publish', 409, code, '82995'],
+      ['/listing-publish', 409, code, 1e12],
+      ['/listing-publish', 409, code, 829.95],
+      ['/listing-publish', 409, code, 0],
+      ['/listing-publish', 409, 'RESTOCK_PRICE_TERMS', 82995],
+      ['/listing-publish', 502, code, 82995],
+      ['/other', 409, code, 82995],
+    ] as const) {
+      send.mockResolvedValueOnce(Response.json({ code: reason, ebayPriceCents, error: 'Review.' }, { status }));
+      const valid = status === 409 && endpoint === '/listing-publish' && reason === code && ebayPriceCents === 82995;
+      await expect(apiClient.post(endpoint, { restockOffer: {} })).rejects.toMatchObject({
+        ebayPriceCents: valid ? 82995 : undefined,
+      });
+    }
+  });
+
   it('rejects paths outside the API without fetching or reading a token', async () => {
     const { send, idToken } = setup();
     await expect(apiClient.get('/../other')).rejects.toThrow('Invalid API path');

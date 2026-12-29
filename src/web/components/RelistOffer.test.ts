@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AppProvider } from '@shopify/polaris';
 import { ApiError, apiClient, SESSION_HELP } from '../hooks/useApi.js';
-import { canVerifyPrevious, checkRelistStatus, pendingRelistMessage, verifyPreviousRelist } from './RelistOffer.js';
+import {
+  canVerifyPrevious, checkRelistStatus, pendingRelistMessage, relistPriceQuote, RelistReview, submitRelist, verifyPreviousRelist,
+} from './RelistOffer.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -36,6 +41,9 @@ describe('reviewing an unchanged offer after a relist refusal', () => {
     [409, 'PUBLISH_BUSY', 'Another publish is running.'],
     [409, 'RESTOCK_CATALOG_UNAVAILABLE', 'Could not refresh the catalog.'],
     [409, 'RESTOCK_OFFER_TERMS', 'Review its listing settings in Seller Hub.'],
+    [409, 'RESTOCK_PRICE_TERMS', 'Review the offer thresholds.'],
+    [409, 'RESTOCK_PRICE_OWNERSHIP', 'Price sync is paused.'],
+    [409, 'RESTOCK_PRICE_APPROVAL_CHANGED', 'Refresh Listings.'],
   ] as const)('only reopens manual review after a successful refresh of %s %s', async (status, code, message) => {
     const send = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ error: message, code }, { status }))
@@ -52,6 +60,7 @@ describe('reviewing an unchanged offer after a relist refusal', () => {
   });
 
   it.each([
+    ['RESTOCK_PRICE_UNCONFIRMED', 'price update'],
     ['RESTOCK_STOCK_UNCONFIRMED', 'stock update'],
     ['RESTOCK_PUBLISH_UNCONFIRMED', 'published the offer'],
     ['RESTOCK_LIVE_UNCONFIRMED', 'live listing'],
@@ -78,6 +87,76 @@ describe('reviewing an unchanged offer after a relist refusal', () => {
     ]) {
       await expect(checkRelistStatus(error, async () => true)).resolves.toBe('locked');
     }
+  });
+});
+
+describe('price approval for an unpublished eBay offer', () => {
+  const target = {
+    catalogId: 'shopify-variant:gid://shopify/ProductVariant/11111',
+    sku: 'CAM-U001', offerId: '2222', listingId: '147000000001',
+    status: 'UNPUBLISHED', listingStatus: 'OUT_OF_STOCK', quantity: 1, price: '749.95',
+  } as const;
+
+  it('shows the exact SKU, quantity and both prices before a separate confirmation', () => {
+    const onConfirm = vi.fn();
+    const render = (confirmation: 'relist' | number | null) =>
+      renderToStaticMarkup(createElement(AppProvider, { i18n: {} }, createElement(RelistReview, {
+        target, confirmation, previouslyVerified: false, pending: false, onReview: vi.fn(), onConfirm,
+      })));
+    const review = render(82995);
+    expect(review).toContain('CAM-U001 · 1 available · $749.95 each');
+    expect(review).toContain('from $829.95 to the Shopify price of $749.95');
+    expect(review).toContain('Confirm price change and relist');
+    expect(review).toContain('Cancel');
+    expect(render('relist')).toContain('Confirm relist');
+    expect(render(null)).not.toContain('$829.95');
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('sends the original eBay cents only in a separately approved POST and discards a refused approval', async () => {
+    const mismatch = () => Response.json({
+      code: 'RESTOCK_PRICE_CHANGED', error: 'Review both prices.', ebayPriceCents: 82995, shopifyPrice: 'private',
+    }, { status: 409 });
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(mismatch()).mockResolvedValueOnce(mismatch());
+    vi.stubGlobal('window', { location: { origin: 'https://pipeline.example' } });
+    vi.stubGlobal('fetch', send);
+    const initial = await submitRelist(target).catch(error => error);
+    const quote = relistPriceQuote(target, initial);
+    expect(quote).toBe(82995);
+    expect(send).toHaveBeenCalledTimes(1);
+    const refused = await submitRelist(target, quote!).catch(error => error);
+    expect(relistPriceQuote(target, refused, quote!)).toBeNull();
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))])).toEqual([
+      ['https://pipeline.example/api/listing-publish', 'POST', { restockOffer: target }],
+      ['https://pipeline.example/api/listing-publish', 'POST', { restockOffer: target, approvedEbayPriceCents: 82995 }],
+    ]);
+  });
+
+  it('offers a change only on a fresh, valid price discrepancy from an unpublished offer', () => {
+    const code = 'RESTOCK_PRICE_CHANGED';
+    const quote = new ApiError('Review prices.', 409, code, 82995);
+    expect(relistPriceQuote({ ...target, listingStatus: 'ENDED' }, quote)).toBe(82995);
+    expect(relistPriceQuote({ ...target, status: 'PUBLISHED' }, quote)).toBeNull();
+    expect(relistPriceQuote(target, quote, 85995)).toBeNull();
+    for (const error of [
+      new Error('RESTOCK_PRICE_CHANGED $829.95'), new ApiError('$829.95', 409, code),
+      new ApiError('Check listing.', 409, 'RESTOCK_PRICE_APPROVAL_CHANGED', 82995),
+      new ApiError('Check listing.', 409, 'RESTOCK_PRICE_UNCONFIRMED', 82995),
+      new ApiError('Check listing.', 502, code, 82995), { status: 409, code, ebayPriceCents: 82995 },
+      ...[0, -1, 1e12, 1.5, NaN, 74995].map(cents => new ApiError('Review.', 409, code, cents)),
+    ]) expect(relistPriceQuote(target, error)).toBeNull();
+  });
+
+  it('never retries a price approval even when the embedded Shopify session expires', async () => {
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+      code: 'API_AUTH_REQUIRED', error: 'Unauthorized',
+    }, { status: 401 }));
+    const idToken = vi.fn(async () => 'test.session.token');
+    vi.stubGlobal('window', { location: { origin: 'https://pipeline.example' }, shopify: { idToken } });
+    vi.stubGlobal('fetch', send);
+    await expect(submitRelist(target, 82995)).rejects.toThrow(SESSION_HELP);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(idToken).not.toHaveBeenCalled();
   });
 });
 
