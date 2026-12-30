@@ -367,11 +367,23 @@ Shipping or deploying this CLI performs no provider action. See \`docs/SANDBOX_L
     question: 'Where can I see the shipping method an eBay buyer selected?',
     category: 'eBay',
     sort_order: 44,
-    answer: `Open the new order in Shopify. For paid shipping, look at the shipping line beside the amount. If the buyer selected FedEx 2Day, you’ll see FedEx 2Day (eBay) there. The charge reflects any shipping discount.
+    answer: `Open the order in Shopify. The shipping line shows the method sent to ShipStation and the charge after discounts. For example, FedEx 2Day appears as 2 Day Air. Look under Additional details for the original eBay shipping service.
 
-When there is no shipping charge, look for eBay shipping service under Additional details. If Shopify only shows eBay shipping or the service is missing, check the order in eBay Seller Hub before buying a label. Expedited Shipping alone does not promise two-day delivery.
+Free services outside the ShipStation rules appear only in Additional details. If Shopify only shows eBay shipping or the service is missing, check the order in eBay Seller Hub before buying a label. Expedited Shipping alone does not promise two-day delivery.
 
 Orders imported before this update keep their original shipping details. Never reimport an order to change the label.`,
+  },
+  {
+    question: 'Which eBay shipping methods trigger our ShipStation rules?',
+    category: 'eBay',
+    sort_order: 45,
+    answer: `For new eBay orders, check the shipping line in Shopify. ProductPipeline uses these exact names, including capitalization, even when the shipping charge is zero.
+
+• 2 Day Air covers UPS 2nd Day Air, FedEx 2Day and explicit two-day services.
+• 3 Day Ground covers ordinary UPS Ground, UPS 3 Day Select, FedEx Express Saver and explicit three-day services. Ordinary UPS Ground transit times can vary.
+• next day air covers UPS Next Day Air, FedEx overnight and explicit one-day or overnight services.
+
+Look under Additional details for the original service, including any morning delivery requirement. In ShipStation, check the requested service and the selected label before printing. Standard or Expedited alone does not specify a speed.`,
   },
   {
     question: 'How do I verify a newly imported eBay payment?',

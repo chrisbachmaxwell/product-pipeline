@@ -613,6 +613,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-30 ShipStation shipping names
+
+A read-only Shopify check showed the previous importer used the carrier name with ` (eBay)` in both the shipping title and code. The [import contract](docs/ORDER_IMPORT.md) now specifies the exact names for new orders, including the operator's UPS Ground rule. Offline fixtures cover the Shopify request. Verify the next matching live order against the requested service and automation in ShipStation. Never reimport to test a label.
+
 ### 2026-12-29 photographic item specifics
 
 [New listing specifics](docs/PHOTO_SPECIFICS.md) use reviewed model sources, exact variant and title checks, explicit unit evidence and full US category validation. This supersedes the missing-required-only agent behavior described in older entries. Both create paths check actual specifics after publishing. The read-only audit has a synthetic example and a bounded exact-SKU mode. No live create or existing-listing edit was used for verification. Compare the next operator-approved publication to its saved listing. Coverage starts with 31 records, so unfamiliar products may still need operator input.
@@ -963,3 +967,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L157 (2026-12-29, relist price).** An offer kept after a sale can have a different price from the returned item in Shopify. A preflight refusal makes no change. Bind a new approval to both prices and the original offer, then verify stock and the price before publication. If a price change times out, compare two fresh readings against the original and intended amounts. A third amount or incomplete evidence leaves the attempt unresolved.
 
 - **L158 (2026-12-29, item specifics).** The editor's bounded taxonomy hints omit allowed values. Validate the full category separately. A valid retail identifier does not establish the contents or warranty of a used unit. Bind returned offer and listing IDs to the approval digest in the existing reconciliation event. During reconciliation use uncached GetItem and Inventory reads. A returned listing with incomplete or different specifics must remain unresolved, never eligible for automatic cleanup or retry on missing evidence.
+
+- **L159 (2026-12-30, ShipStation).** Validate package agreement in `selectedShippingService` before mapping to ShipStation. UPS 2nd Day Air and FedEx 2Day use the same rule but remain distinct selections. Ordinary UPS Ground maps to `3 Day Ground` by store request. Do not extend this rule to other ground or standard services. Keep `next day air` lowercase.

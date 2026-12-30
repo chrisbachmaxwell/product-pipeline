@@ -29,7 +29,7 @@ import {
   EBAY_ORDER_TOKEN_SCOPES,
 } from '../ebay-order-adapter.js';
 import { createShopifyOrderAdapter } from '../shopify-order-adapter.js';
-import { selectedShippingService } from '../shipping-service.js';
+import { selectedShippingService, shipStationMethod } from '../shipping-service.js';
 import { buildOrderImportAdminProgram, type OrderImportAdminIo } from '../program.js';
 
 const MIGRATION_SCOPE: IntegrationScope = {
@@ -600,10 +600,53 @@ describe('order-import operator CLI', () => {
     expect(selectedShippingService([{ shippingStep: { shippingServiceCode, shippingCarrierCode } }])).toBe(expected);
   });
 
-  it('uses the fresh two-day selection even without shipTo and records the net charge exactly once', async () => {
+  it.each([
+    ['2ND_DAY_AIR', 'UPS', '2 Day Air'],
+    ['UPS2DayAirAM', 'UPS', '2 Day Air'],
+    ['FedEx2DayAM', 'FEDEX', '2 Day Air'],
+    ['2_DAY', undefined, '2 Day Air'],
+    ['TwoDayShipping', undefined, '2 Day Air'],
+    ['2 Day Air', undefined, '2 Day Air'],
+    ['UPS 3 Day Select', undefined, '3 Day Ground'],
+    ['3RD_DAY', 'UPS', '3 Day Ground'],
+    ['FedExExpressSaver', 'FEDEX', '3 Day Ground'],
+    ['ThreeDayShipping', undefined, '3 Day Ground'],
+    ['3 Day Ground', undefined, '3 Day Ground'],
+    ['UPSNextDay', 'UPS', 'next day air'],
+    ['NEXT_DAY_AIR_SAVER', 'UPS', 'next day air'],
+    ['UPSNextDayAirEarlyAM', 'UPS', 'next day air'],
+    ['FedExPriorityOvernight', 'FEDEX', 'next day air'],
+    ['STANDARD_OVERNIGHT', 'FEDEX', 'next day air'],
+    ['ShippingMethodOvernight', undefined, 'next day air'],
+    ['OneDayShipping', undefined, 'next day air'],
+    ['next day air', undefined, 'next day air'],
+    ['UPS_GROUND', 'UPS', '3 Day Ground'],
+    ['Ground', 'UPS', '3 Day Ground'],
+    ['UPSGround', 'FEDEX', null],
+    ['Ground', undefined, null],
+    ['ShippingMethodStandard', undefined, null],
+    ['USPSGroundAdvantage', 'USPS', null],
+    ['FedExGround', 'FEDEX', null],
+    ['USPSPriorityMailExpress', 'USPS', null],
+    ['FedExInternationalPriority', 'FEDEX', null],
+    ['ExpeditedShipping', 'UPS', null],
+    ['UPSNextDayAir', 'USPS', null],
+    ['future-2-day', undefined, null],
+  ] as const)('routes only known service %s with carrier %s', (shippingServiceCode, shippingCarrierCode, expected) => {
+    const service = selectedShippingService([{ shippingStep: { shippingServiceCode, shippingCarrierCode } }]);
+    expect(shipStationMethod(service)).toBe(expected);
+  });
+
+  it.each([
+    ['UPS2ndDay', 'UPS 2nd Day Air', '2 Day Air'],
+    ['FedEx2Day', 'FedEx 2Day', '2 Day Air'],
+    ['UPSGround', 'UPS Ground', '3 Day Ground'],
+    ['UPS3rdDay', 'UPS 3 Day Select', '3 Day Ground'],
+    ['UPSNextDayAir', 'UPS Next Day Air', 'next day air'],
+  ])('sends the exact ShipStation title and code for %s and records the net charge once', async (shippingServiceCode, original, method) => {
     const world = await importWithPricing({
       fulfillmentStartInstructions: [{
-        shippingStep: { shippingCarrierCode: 'FEDEX', shippingServiceCode: 'FedEx2Day' },
+        shippingStep: { shippingServiceCode },
       }],
       pricingSummary: {
         deliveryCost: usdMoney('24.95'), deliveryDiscount: usdMoney('-5.00'), total: usdMoney('149.90'),
@@ -612,14 +655,14 @@ describe('order-import operator CLI', () => {
     expect(world.orderCreateCalls).toHaveLength(1);
     const input = world.orderCreateCalls[0]!;
     expect(input.shippingLines).toEqual([{
-      title: 'FedEx 2Day (eBay)', priceSet: { shopMoney: { amount: '19.95', currencyCode: 'USD' } },
+      title: method, code: method, priceSet: { shopMoney: { amount: '19.95', currencyCode: 'USD' } },
     }]);
     expect(input.transactions).toEqual([{
       gateway: 'ebay', kind: 'SALE', status: 'SUCCESS',
       amountSet: { shopMoney: { amount: '139.90', currencyCode: 'USD' } },
     }]);
     expect(input.shippingAddress).toBeUndefined();
-    expect(input.customAttributes).toHaveLength(2);
+    expect(input.customAttributes).toContainEqual({ key: 'eBay shipping service', value: original });
     expect(input.note).toBeUndefined();
     expect(world.lastStdout().status).toBe('imported-and-reconciled');
     expect(world.ebayUrls).toHaveLength(2);
@@ -639,17 +682,52 @@ describe('order-import operator CLI', () => {
       pricingSummary: { deliveryCost: usdMoney('19.95'), deliveryDiscount: usdMoney('-19.95'), total: usdMoney('119.95') },
     });
     const input = world.orderCreateCalls[0]!;
-    expect(input.shippingLines).toBeUndefined();
+    expect(input.shippingLines).toEqual([{
+      title: '2 Day Air', code: '2 Day Air', priceSet: { shopMoney: { amount: '0.00', currencyCode: 'USD' } },
+    }]);
     expect(input.customAttributes).toContainEqual({ key: 'eBay shipping service', value: 'UPS 2nd Day Air' });
     expect(input.transactions[0].amountSet.shopMoney.amount).toBe('119.95');
     expect(input.shippingAddress).toMatchObject({ lastName: 'Name' });
     expect(world.stdout.join('')).not.toContain(PII_FULL_NAME);
   });
 
-  it('keeps one neutral shipping line when eBay gives conflicting or unusable instructions', async () => {
+  it('routes free UPS Ground through ShipStation without increasing the sale', async () => {
+    const world = await importWithPricing({
+      fulfillmentStartInstructions: [{ shippingStep: { shippingCarrierCode: 'UPS', shippingServiceCode: 'Ground' } }],
+      pricingSummary: { deliveryCost: usdMoney('0.00'), total: usdMoney('119.95') },
+    });
+    const input = world.orderCreateCalls[0]!;
+    expect(input.shippingLines).toEqual([{
+      title: '3 Day Ground', code: '3 Day Ground', priceSet: { shopMoney: { amount: '0.00', currencyCode: 'USD' } },
+    }]);
+    expect(input.customAttributes).toContainEqual({ key: 'eBay shipping service', value: 'UPS Ground' });
+    expect(input.transactions[0].amountSet.shopMoney.amount).toBe('119.95');
+  });
+
+  it('keeps unrelated paid and free methods unchanged', async () => {
+    const fulfillmentStartInstructions = [{ shippingStep: { shippingServiceCode: 'USPSPriority' } }];
+    const paid = await importWithPricing({
+      fulfillmentStartInstructions,
+      pricingSummary: { deliveryCost: usdMoney('9.95'), total: usdMoney('129.90') },
+    });
+    expect(paid.orderCreateCalls[0].shippingLines).toEqual([{
+      title: 'USPS Priority Mail (eBay)', priceSet: { shopMoney: { amount: '9.95', currencyCode: 'USD' } },
+    }]);
+    expect(paid.orderCreateCalls[0].customAttributes).toHaveLength(2);
+    const free = await importWithPricing({
+      fulfillmentStartInstructions,
+      pricingSummary: { deliveryCost: usdMoney('0.00'), total: usdMoney('119.95') },
+    });
+    expect(free.orderCreateCalls[0].shippingLines).toBeUndefined();
+    expect(free.orderCreateCalls[0].customAttributes).toContainEqual({
+      key: 'eBay shipping service', value: 'USPS Priority Mail',
+    });
+  });
+
+  it.each(['FedExGround', 'FedEx2Day'])('keeps one neutral shipping line when UPS2ndDay conflicts with %s', async other => {
     const step = (shippingServiceCode: unknown) => ({ shippingStep: { shippingServiceCode } });
     const world = await importWithPricing({
-      fulfillmentStartInstructions: [step('UPS2ndDay'), step('FedExGround')],
+      fulfillmentStartInstructions: [step('UPS2ndDay'), step(other)],
       pricingSummary: { deliveryCost: usdMoney('9.95'), total: usdMoney('129.90') },
     });
     expect(world.orderCreateCalls[0].shippingLines).toEqual([{
