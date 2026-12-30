@@ -195,14 +195,31 @@ Steps, all fail-closed, in order:
    `sourceName: 'ebay'`, and
    `sourceIdentifier: '<orderId>'`.
    For USD orders, a positive net delivery charge becomes one Shopify
-   `shippingLines` entry. Its title names the selected service, for example
-   `FedEx 2Day (eBay)`. Read `fulfillmentStartInstructions[].shippingStep.shippingServiceCode`
+   `shippingLines` entry. Read `fulfillmentStartInstructions[].shippingStep.shippingServiceCode`
    and the optional `shippingCarrierCode` from the fresh eBay order. Only
    recognized service labels enter the Shopify request and approval digest.
    If the service is missing, unrecognized or conflicting, keep `eBay shipping`
    and check Seller Hub. Never infer a delivery speed from the cost or dates.
-   If there is no charge, a known method appears under Additional details
-   as `eBay shipping service` without adding a shipping line.
+   After checking that all packages agree on the original service, set both
+   Shopify shipping line `title` and `code` to the exact ShipStation name.
+
+   | Selected service | ShipStation name |
+   | --- | --- |
+   | UPS 2nd Day Air, FedEx 2Day or explicit two-day | `2 Day Air` |
+   | UPS Ground, UPS 3 Day Select, FedEx Express Saver or explicit three-day | `3 Day Ground` |
+   | UPS Next Day Air, FedEx overnight or explicit one-day, next-day or overnight | `next day air` |
+
+   Ordinary UPS Ground is an operator-requested mapping. It makes no delivery
+   guarantee. Keep the original method in Additional details under
+   `eBay shipping service` for these rules. For a matching USD order with no
+   net shipping charge, use one zero-priced line so the method reaches
+   ShipStation. Other recognized services keep the carrier label with
+   ` (eBay)` on paid lines or appear only in Additional details when free.
+   For example, FedEx Ground and Standard Shipping do not select a rule.
+   To verify, compare the next matching order in Seller Hub, the Shopify
+   shipping line and the requested service in ShipStation before printing.
+   Never replay an old order to change its shipping name.
+
    For the amount, use the fresh eBay order's
    `pricingSummary.deliveryCost` plus the signed `deliveryDiscount`.
    When both are absent, sum each line's shipping cost once after discounts.

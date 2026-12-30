@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-29. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-30. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
+
+The [order importer](docs/ORDER_IMPORT.md) sets the Shopify shipping title and code to `2 Day Air`, `3 Day Ground` or `next day air` for matching services. The operator included ordinary UPS Ground in the three-day rule. Matching free USD shipments get a zero-priced line. Additional details retain the original service. The import tests cover carrier conflicts, exact casing, discounts, free delivery, payment and duplicate protection. No existing orders are rewritten.
 
 ### 2026-12-29: Verify photographic item specifics before and after publication
 

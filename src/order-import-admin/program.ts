@@ -48,6 +48,7 @@ import {
   type ShopifyOrderAdapter,
 } from './shopify-order-adapter.js';
 import { openOrderImportStateReader } from './store-reader.js';
+import { shipStationMethod } from './shipping-service.js';
 
 const APPROVAL_TTL_MS = 10 * 60_000;
 const MAX_POLL_ORDERS = 50;
@@ -1086,12 +1087,18 @@ export function buildOrderImportAdminProgram(
           };
           const charge = fresh.shippingCharge;
           const service = fresh.shippingService;
-          const shippingLines = charge === null ? [] : [{
-            title: service ? `${service} (eBay)` : 'eBay shipping',
-            priceSet: { shopMoney: { amount: charge.value, currencyCode: charge.currency } },
+          const method = shipStationMethod(service);
+          // ShipStation reads the shipping line even for a free upgrade. The
+          // receipt still uses only the net charge calculated by the adapter.
+          const linePrice = charge ?? (method && fresh.total?.currency === 'USD'
+            ? { value: '0.00', currency: 'USD' } : null);
+          const shippingLines = linePrice === null ? [] : [{
+            title: method ?? (service ? `${service} (eBay)` : 'eBay shipping'),
+            ...(method ? { code: method } : {}),
+            priceSet: { shopMoney: { amount: linePrice.value, currencyCode: linePrice.currency } },
           }];
-          // Preserve the selected method even without a billable shipping line.
-          const serviceDetails = !charge && service
+          // Preserve the buyer's carrier and any specific delivery window.
+          const serviceDetails = service && (method || !charge)
             ? [{ key: 'eBay shipping service', value: service }] : [];
           const orderInput: Record<string, unknown> = {
             ...(shippingLines.length ? { shippingLines } : {}),

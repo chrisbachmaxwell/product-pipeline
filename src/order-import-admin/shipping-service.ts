@@ -14,16 +14,21 @@ const services = new Map<string, string>([
   ['fedexinternationaleconomy', 'FedEx International Economy'],
   ['fedexinternationalpriority', 'FedEx International Priority'],
   ['ups2ndday', 'UPS 2nd Day Air'],
+  ['ups2day', 'UPS 2nd Day Air'],
   ['ups2nddayair', 'UPS 2nd Day Air'],
   ['ups2dayair', 'UPS 2nd Day Air'],
   ['ups2dayairam', 'UPS 2nd Day Air A.M.'],
   ['ups2nddayairam', 'UPS 2nd Day Air A.M.'],
   ['ups3rdday', 'UPS 3 Day Select'],
+  ['ups3day', 'UPS 3 Day Select'],
   ['ups3dayselect', 'UPS 3 Day Select'],
+  ['ups3rddayselect', 'UPS 3 Day Select'],
   ['upsground', 'UPS Ground'],
   ['upsnextday', 'UPS Next Day Air'],
   ['upsnextdayair', 'UPS Next Day Air'],
   ['upsnextdayairsaver', 'UPS Next Day Air Saver'],
+  ['upsnextdayairearly', 'UPS Next Day Air Early'],
+  ['upsnextdayairearlyam', 'UPS Next Day Air Early'],
   ['uspsgroundadvantage', 'USPS Ground Advantage'],
   ['uspsground', 'USPS Ground'],
   ['uspsfirstclass', 'USPS First Class'],
@@ -52,12 +57,22 @@ const speeds = new Map([
   ['expedited', 'Expedited Shipping'],
   ['express', 'Express Shipping'],
   ['overnight', 'Overnight Shipping'],
+  ['nextday', 'Next Day Shipping'],
+  ['nextdayair', 'Next Day Air'],
   ['1day', '1-Day Shipping'],
   ['oneday', '1-Day Shipping'],
   ['2day', '2-Day Shipping'],
   ['twoday', '2-Day Shipping'],
   ['2ndday', '2nd Day Shipping'],
   ['secondday', '2nd Day Shipping'],
+  ['2dayair', '2 Day Air'],
+  ['2nddayair', '2nd Day Air'],
+  ['3day', '3-Day Shipping'],
+  ['threeday', '3-Day Shipping'],
+  ['3rdday', '3rd Day Shipping'],
+  ['thirdday', '3rd Day Shipping'],
+  ['3dayground', '3 Day Ground'],
+  ['3dayselect', '3 Day Select'],
 ]);
 
 function code(value: unknown): string {
@@ -93,4 +108,40 @@ export function selectedShippingService(instructions: readonly {
   const label = serviceName(instructions[0]?.shippingStep);
   return label && instructions.every(item => serviceName(item?.shippingStep) === label)
     ? label : null;
+}
+
+// ShipStation matches Shopify's requested service exactly. Map only after
+// checking every package's original service, since different carriers can
+// share a routing rule. Keep the original name for the packing team.
+export function shipStationMethod(service: string | null): string | null {
+  // Store-specific routing for ordinary UPS Ground, regardless of transit time.
+  if (service === 'UPS Ground') return '3 Day Ground';
+  switch (service?.replace(/^(?:UPS|FedEx|USPS) /u, '')) {
+    case '2Day':
+    case '2Day A.M.':
+    case '2 Day Air':
+    case '2nd Day Air':
+    case '2nd Day Air A.M.':
+    case '2-Day Shipping':
+    case '2nd Day Shipping':
+      return '2 Day Air';
+    case '3 Day Select':
+    case 'Express Saver':
+    case '3 Day Ground':
+    case '3-Day Shipping':
+    case '3rd Day Shipping':
+      return '3 Day Ground';
+    case 'Next Day Air':
+    case 'Next Day Air Saver':
+    case 'Next Day Air Early':
+    case 'First Overnight':
+    case 'Priority Overnight':
+    case 'Standard Overnight':
+    case 'Overnight Shipping':
+    case 'Next Day Shipping':
+    case '1-Day Shipping':
+      return 'next day air';
+    default:
+      return null;
+  }
 }
