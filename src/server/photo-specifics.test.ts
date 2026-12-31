@@ -133,3 +133,50 @@ describe('manufacturer and unit evidence', () => {
     expect(preparePhotoSpecifics(camera, null).review.length).toBeGreaterThan(0);
   });
 });
+
+describe('lens Type and Focus Type outside the reviewed catalog (issue #303)', () => {
+  // eBay requires both on every lens listing; the incident schema marks them required.
+  const lensSchema = (): EbayCategorySchema => ({
+    ...fixture('3323'),
+    aspects: fixture('3323').aspects.map(rule =>
+      ['Brand', 'Type', 'Focus Type'].includes(rule.name) ? { ...rule, required: true } : rule),
+  });
+  const lens = (mpn: string, title: string, brand: string) =>
+    preparePhotoSpecifics(gear(mpn, title, '3323', brand), lensSchema());
+
+  it('publishes 2514A002-U457 (Canon EF 50mm f/1.8 II) without a manual edit', () => {
+    const result = preparePhotoSpecifics({ ...gear('2514A002', 'Canon EF 50mm f/1.8 II Lens (#457) *USED*', '3323', 'Canon'),
+      sku: '2514A002-U457', variantSku: '2514A002-U457' }, lensSchema());
+    expect(result.review).toEqual([]);
+    expect(result.aspects).toMatchObject({ Type: ['Standard'], 'Focus Type': ['Auto & Manual'], Mount: ['Canon EF'] });
+  });
+
+  it.each([
+    ['6473A003', 'Canon EF 75-300mm f/4-5.6 III Telephoto Zoom Lens', 'Canon', 'Zoom'],
+    ['1242C002', 'Canon EF-S 18-135mm f/3.5-5.6 IS USM', 'Canon', 'Zoom'],
+    ['SEL85F18', 'Sony FE 85mm f/1.8 Lens', 'Sony', 'Telephoto'],
+    ['20085', 'Nikon AF-S DX NIKKOR 35mm f/1.8G Lens', 'Nikon', 'Standard'],
+    ['16443061', 'Fujifilm XF 16mm f/2.8 R WR Lens', 'Fujifilm', 'Wide Angle'],
+  ])('derives both required lens fields for %s', (mpn, title, brand, type) => {
+    const result = lens(mpn, title, brand);
+    expect(result.review).toEqual([]);
+    expect(result.aspects).toMatchObject({ Type: [type], 'Focus Type': ['Auto & Manual'] });
+  });
+
+  it.each([
+    ['SY14M', 'Samyang 14mm f/2.8 for Canon EF Lens', 'Samyang'],
+    ['SY14M', 'Samyang 14mm f/2.8 for Canon EF Lens', 'Canon'],
+    ['2544B002', 'Canon TS-E 24mm f/3.5L II Tilt-Shift Lens', 'Canon'],
+    ['4144C002', 'Canon RF 5.2mm f/2.8 L Dual Fisheye Lens', 'Canon'],
+    ['2549B002', 'Canon Extender EF 1.4x III', 'Canon'],
+    ['20089', 'Nikon Nikkor Z 58mm f/0.95 S Noct Lens', 'Nikon'],
+  ])('never infers autofocus for a third-party or manual-focus lens: %s %s', (mpn, title, brand) => {
+    const result = lens(mpn, title, brand);
+    expect(result.aspects).not.toHaveProperty('Focus Type');
+    expect(result.review.some(line => /^Required by eBay:.*Focus Type/.test(line))).toBe(true);
+  });
+
+  it('keeps an explicit manual-focus marker', () => {
+    expect(lens('X1', 'Sony FE 50mm f/1.2 GM Manual Focus Lens', 'Sony').aspects['Focus Type']).toEqual(['Manual']);
+  });
+});

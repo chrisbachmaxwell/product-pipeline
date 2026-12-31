@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Derive required lens Type and Focus Type from narrow evidence (issue #303)
+
+Publish All blocked lenses outside the reviewed catalog, such as `2514A002-U457` (Canon EF 50mm f/1.8 II), with "Required by eBay: Type, Focus Type." `src/server/photo-specifics.ts` now derives the lens `Type` from the stated focal length, using the same convention as the reviewed records. `Focus Type` is set to `Auto & Manual` only when the title has an explicit AF marker or names a first-party autofocus lens line from the lens's own maker. Third-party lenses, tilt-shift, macro-photo, cine, dual-fisheye, Noct and extender titles still stop for review. The change adds regression tests in `src/server/photo-specifics.test.ts` (Brain L160).
+
 ### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
 
 The [order importer](docs/ORDER_IMPORT.md) sets the Shopify shipping title and code to `2 Day Air`, `3 Day Ground` or `next day air` for matching services. The operator included ordinary UPS Ground in the three-day rule. Matching free USD shipments get a zero-priced line. Additional details retain the original service. The import tests cover carrier conflicts, exact casing, discounts, free delivery, payment and duplicate protection. No existing orders are rewritten.

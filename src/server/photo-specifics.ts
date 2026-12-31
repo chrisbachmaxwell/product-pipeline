@@ -171,19 +171,50 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
   return { facts, review };
 }
 
+// First-party lens lines whose system name itself means autofocus (Canon
+// EF = Electro-Focus). The maker must be the lens brand, so a third-party
+// "for Canon EF" lens gets nothing. Named manual-focus exceptions are
+// excluded and left for the operator.
+const autofocusLines: [RegExp, string][] = [
+  [/\b(?:EF|EF-S|EF-M|RF|RF-S)\s?\d/i, 'canon'],
+  [/\b(?:FE|E)\s?\d/i, 'sony'],
+  [/\b(?:Nikkor|Nikon)\s+Z\b|(?:^|\s)Z\s?\d/i, 'nikon'],
+  [/\b(?:XF|XC)\s?\d/i, 'fujifilm'],
+];
+const manualFocusLines = /\b(?:TS-[ER]|MP-E|CN-E|tilt|shift|cine|dual fisheye|noct|MKX|extender|teleconverter|converter|adapter)\b/i;
+const lensMakers = /^(sony|canon|nikon|sigma|fujifilm|fuji|leica|panasonic|tamron|tokina|samyang|rokinon|zeiss|laowa|viltrox|voigtl\S*|7artisans|ttartisan|olympus|om system|pentax)\b/i;
+
+function lensFocusType(input: PhotoInput): string | null {
+  const { title } = input;
+  if (/\bmanual focus\b|\bMF\b/i.test(title)) return 'Manual';
+  // Same value as the reviewed lens records and the editor default.
+  if (/\bauto(?:matic)?[ -]?focus\b|\bAF\b/i.test(title)) return 'Auto & Manual';
+  if (manualFocusLines.test(title)) return null;
+  const titleMaker = lensMakers.exec(title.trim())?.[1];
+  const maker = key(input.brand ?? titleMaker ?? '').replace(/^fuji$/, 'fujifilm');
+  if (titleMaker && key(titleMaker).replace(/^fuji$/, 'fujifilm') !== maker) return null;
+  return autofocusLines.some(([pattern, line]) => line === maker && pattern.test(title)) ? 'Auto & Manual' : null;
+}
+
 // For products outside the reviewed catalog only use directly stated facts.
-// In particular a maker's name is not evidence of a focus mechanism.
+// In particular a maker's name alone is not evidence of a focus mechanism:
+// only an explicit marker or a first-party autofocus lens line is. Type
+// follows the same focal-length convention as the reviewed lens records
+// (eBay requires both for every lens, L69 and issue #303).
 function titleFacts(input: PhotoInput): Specifics {
   const { title, categoryId } = input;
   if (categoryId === '3323') {
-    const facts = deriveLensAspects(title);
+    // The category already establishes a lens; the title may omit the word.
+    const facts = deriveLensAspects(/\blens\b/i.test(title) ? title : title + ' Lens');
+    const derivedType = facts.Type?.[0];
     delete facts['Focus Type'];
-    if (/\bmanual focus\b|\bMF\b/i.test(title)) facts['Focus Type'] = ['Manual'];
-    else if (/\bauto(?:matic)?[ -]?focus\b|\bAF\b/i.test(title)) facts['Focus Type'] = ['Auto'];
+    delete facts.Type;
+    const focus = lensFocusType(input);
+    if (focus) facts['Focus Type'] = [focus];
     const types = ['Macro', 'Fisheye', 'Zoom', 'Wide Angle', 'Telephoto', 'Standard']
       .filter(t => new RegExp('\\b' + t + '\\b', 'i').test(title));
     if (types.length === 1) facts.Type = types;
-    else delete facts.Type;
+    else if (derivedType && (!types.length || types.includes(derivedType))) facts.Type = [derivedType];
     const mounts = mountPatterns.filter(([pattern]) => pattern.test(title));
     if (mounts.length !== 1 || !facts.Mount) delete facts.Mount;
     return facts;
