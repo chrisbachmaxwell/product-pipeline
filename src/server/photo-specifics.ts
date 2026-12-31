@@ -36,7 +36,7 @@ const mountPatterns: [RegExp, string][] = [
   [/\b(?:canon )?rf(?:[- ]?s)?\b/i, 'Canon RF'],
   [/\b(?:canon )?ef(?:[- ]?[sm])?\b/i, 'Canon EF'],
   [/\b(?:nikon z|nikkor z|z[- ]mount)\b/i, 'Nikon Z'],
-  [/\b(?:nikon f|f[- ]mount)\b/i, 'Nikon F'],
+  [/\b(?:nikon f|f[- ]mount|af-[spdi]|af nikkor)\b/i, 'Nikon F'],
   [/\b(?:fuji(?:film)? x|x[- ]mount)\b/i, 'Fujifilm X'],
   [/\b(?:micro four thirds|mft|m4\/3)\b/i, 'Micro Four Thirds'],
 ];
@@ -176,16 +176,32 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
 function titleFacts(input: PhotoInput): Specifics {
   const { title, categoryId } = input;
   if (categoryId === '3323') {
-    const facts = deriveLensAspects(title);
+    // The category already says this is a lens. A title such as "Sigma
+    // 28-70mm for L-Mount" must still yield its stated focal range and mount.
+    const facts = deriveLensAspects(/\blens\b/i.test(title) ? title : title + ' Lens');
     delete facts['Focus Type'];
     if (/\bmanual focus\b|\bMF\b/i.test(title)) facts['Focus Type'] = ['Manual'];
     else if (/\bauto(?:matic)?[ -]?focus\b|\bAF\b/i.test(title)) facts['Focus Type'] = ['Auto'];
-    const types = ['Macro', 'Fisheye', 'Zoom', 'Wide Angle', 'Telephoto', 'Standard']
-      .filter(t => new RegExp('\\b' + t + '\\b', 'i').test(title));
-    if (types.length === 1) facts.Type = types;
-    else delete facts.Type;
-    const mounts = mountPatterns.filter(([pattern]) => pattern.test(title));
-    if (mounts.length !== 1 || !facts.Mount) delete facts.Mount;
+    // eBay requires Type for every lens (incident #306). One explicit word
+    // decides. Otherwise a stated focal range is a zoom, and a single stated
+    // focal length uses the same convention as the reviewed model records'
+    // source layer. Conflicting words (Macro and Fisheye) leave it blank.
+    const types = (['Macro', 'Fisheye', 'Zoom', 'Wide Angle', 'Telephoto', 'Standard'] as const)
+      .filter(t => new RegExp('\\b' + t.replace(' ', '[- ]') + '\\b', 'i').test(title));
+    const range = facts['Focal Length']?.[0]?.includes('-') === true;
+    if (types.length === 1) facts.Type = [types[0]!];
+    else if (range && (!types.length || (types.includes('Zoom')
+      && types.every(t => t === 'Zoom' || t === 'Telephoto' || t === 'Wide Angle' || t === 'Standard')))) {
+      facts.Type = ['Zoom'];
+    } else if (types.length) delete facts.Type;
+    // Mount: two different mount families in one title (an adapter, a
+    // "for X or Y" listing) leave it blank. Otherwise either reader's single
+    // stated mount is used. EF-S and EF are the same family here.
+    const family = (a: string, b: string) => key(a).startsWith(key(b)) || key(b).startsWith(key(a));
+    const mounts = [...new Set(mountPatterns.filter(([pattern]) => pattern.test(title)).map(([, m]) => m))];
+    const derived = facts.Mount?.[0];
+    if (mounts.length > 1 || (derived && mounts.length === 1 && !family(derived, mounts[0]!))) delete facts.Mount;
+    else if (!derived && mounts.length === 1) facts.Mount = [mounts[0]!];
     return facts;
   }
   if (categoryId === '31388' || categoryId === '15230') {
