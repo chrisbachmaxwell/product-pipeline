@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Confirm Brand and MPN from eBay's identifier fields after a create (incident #316)
+
+Publish All reported "eBay may have published this item" for eight creates in its first run after the specifics fix. The post-create check required Brand and MPN under item specifics. eBay can report them in the product identifier fields of the same GetItem or Inventory read. The check now accepts an exact single value from the same read's identifier when the specific is absent. Present values must still match, and one read cannot stand in for the other. Unconfirmed names (no values) now appear in the CLI output and the Publish All log. The scheduled run's stuck-create sweep reconciles the open attempts without another write. A new regression test covers the identifier shape, cross-read substitution, case changes and differing values. See L161.
+
 ### 2026-12-31: Restore required camera and lens specifics for Publish All
 
 Six warnings covered 14 drafts without a reviewed model match. Shared draft preparation now recognizes camera body designations and cinema types, lens ranges and mounts, and explicit lens specifications in Shopify's structured lists. A verified barcode distinguishes the original Sigma 30mm EX Nikon F edition. Catalog checks, manual overrides, complete category validation and saved-listing verification remain in place. Tests cover the affected product families, conflicting evidence and saved revisions on both publish paths. See [how to review skipped drafts](docs/PHOTO_SPECIFICS.md#when-publish-all-reports-missing-specifics).

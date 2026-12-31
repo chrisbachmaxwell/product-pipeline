@@ -662,6 +662,8 @@ export type LifecycleOutcome = Readonly<{
   observedOfferId: string | null;
   observedDigest: Digest;
   specificsStatus?: 'verified' | 'mismatch' | 'unverified';
+  /** Approved specific names (never values) the readback did not confirm. */
+  specificsDifferences?: readonly string[];
 }>;
 
 function workspaceRowDigest(workspace: ListingWorkspaceDto): Digest {
@@ -719,19 +721,33 @@ type Specifics = ListingCreateManifest['proposed']['aspects'];
 // Require every approved name and the complete set of values for that name.
 // In particular, an inventory value cannot stand in for a missing GetItem
 // specific. Product identifiers and catalog suggestions are not readback.
-function matchesApprovedAspects(expected: Specifics, saved: Specifics): boolean {
-  const names = Object.keys(expected);
-  return names.length > 0 && names.every(name => {
+//
+// Incident #316: eBay reports an approved Brand or MPN in the same read's
+// product identifier field (GetItem ProductListingDetails.BrandMPN,
+// Inventory product.brand / product.mpn) and can omit it from that read's
+// specifics. Accept that identifier only from the same source, only when
+// the name is absent from its specifics, and only for one exact value.
+const IDENTIFIER_ASPECTS = { Brand: 'brand', MPN: 'mpn' } as const;
+
+type SavedIdentifiers = Readonly<{ brand: string | null; mpn: string | null }>;
+
+function differingApprovedAspects(
+  expected: Specifics, saved: Specifics, identifiers: SavedIdentifiers,
+): string[] {
+  return Object.keys(expected).filter(name => {
     const values = expected[name]!;
     const actual = Object.hasOwn(saved, name) ? saved[name] : undefined;
-    return Array.isArray(actual) && values.length > 0 && actual.length === values.length
-      && values.every(value => actual.includes(value));
+    if (actual === undefined && Object.hasOwn(IDENTIFIER_ASPECTS, name) && values.length === 1) {
+      return identifiers[IDENTIFIER_ASPECTS[name as keyof typeof IDENTIFIER_ASPECTS]] !== values[0];
+    }
+    return !(Array.isArray(actual) && values.length > 0 && actual.length === values.length
+      && values.every(value => actual.includes(value)));
   });
 }
 
 function verifyCreatedSpecifics(
   workspace: ListingWorkspaceDto, approved: ListingCreateManifest,
-): NonNullable<LifecycleOutcome['specificsStatus']> {
+): Readonly<{ status: NonNullable<LifecycleOutcome['specificsStatus']>; differences: readonly string[] }> {
   const { catalog: row, evidence, ebayDetail: detail } = workspace;
   const { identity, proposed } = approved;
   const item = detail?.management.inventoryItem;
@@ -753,9 +769,13 @@ function verifyCreatedSpecifics(
     || !detail.actual.lifecycle.active || !detail.management.lifecycleAligned
     || offer.status !== 'PUBLISHED' || offer.listingStatus !== 'ACTIVE' || offer.listingOnHold === true
     || detail.actual.category.primary.id !== proposed.categoryId || offer.primaryCategoryId !== proposed.categoryId
-    || !detail.actual.aspects || !item.aspects) return 'unverified';
-  return matchesApprovedAspects(proposed.aspects, detail.actual.aspects)
-    && matchesApprovedAspects(proposed.aspects, item.aspects) ? 'verified' : 'mismatch';
+    || !detail.actual.aspects || !item.aspects) return { status: 'unverified', differences: [] };
+  if (Object.keys(proposed.aspects).length === 0) return { status: 'mismatch', differences: [] };
+  const differences = [...new Set([
+    ...differingApprovedAspects(proposed.aspects, detail.actual.aspects, detail.actual.identifiers),
+    ...differingApprovedAspects(proposed.aspects, item.aspects, item.identifiers),
+  ])].sort();
+  return { status: differences.length === 0 ? 'verified' : 'mismatch', differences };
 }
 
 export function classifyCreateOutcome(input: {
@@ -785,13 +805,14 @@ export function classifyCreateOutcome(input: {
     }
     if (!approval) return outcome(workspace, 'observed'); // Blocks residue cleanup.
     const { manifest } = approval.derived;
-    const specificsStatus = verifyCreatedSpecifics(workspace, manifest);
+    const { status: specificsStatus, differences } = verifyCreatedSpecifics(workspace, manifest);
     const description = workspace.ebayDetail?.actual.content.descriptionHtml;
     const sameDescription = description?.replace(/\r\n?/gu, '\n') === manifest.proposed.description.replace(/\r\n?/gu, '\n');
     const result = outcome(workspace, specificsStatus === 'verified' && sameDescription ? 'observed' : 'unverified');
     return Object.freeze({
       ...result,
       specificsStatus,
+      specificsDifferences: Object.freeze([...differences]),
       observedDigest: sha256Digest({
         row: result.observedDigest, specificsStatus,
         observedAtUtc: workspace.evidence.detailObservedAtUtc,

@@ -1275,6 +1275,8 @@ export function buildListingLifecycleAdminProgram(
               : {}),
             effect: reconciliation.effect,
             specificsStatus: reconciliation.outcome.specificsStatus ?? 'unverified',
+            ...(reconciliation.outcome.specificsDifferences?.length
+              ? { specificsDifferences: reconciliation.outcome.specificsDifferences } : {}),
             resolution: reconciliation.resolution,
             unresolvedCode: reconciliation.unresolvedCode,
             reconciliationRunId: reconciliation.runId,
@@ -1621,6 +1623,8 @@ export function buildListingLifecycleAdminProgram(
             attemptId: options.attemptId,
             effect: reconciliation.effect,
             ...(options.action === 'create' ? { specificsStatus: reconciliation.outcome.specificsStatus ?? 'unverified' } : {}),
+            ...(options.action === 'create' && reconciliation.outcome.specificsDifferences?.length
+              ? { specificsDifferences: reconciliation.outcome.specificsDifferences } : {}),
             resolution: reconciliation.resolution,
             unresolvedCode: reconciliation.unresolvedCode,
             offerId: reconciliation.outcome.observedOfferId,

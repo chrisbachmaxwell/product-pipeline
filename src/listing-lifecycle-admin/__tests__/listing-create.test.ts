@@ -853,6 +853,72 @@ describe('listing-lifecycle operator CLI — create', () => {
     } finally { store.close(); }
   });
 
+  // Incident #316: every Publish All create failed its readback because eBay
+  // returned the approved Brand and MPN as product identifiers, not specifics.
+  it('confirms an approved Brand and MPN from the same read identifiers, never from the other read', async () => {
+    const approved = { Brand: ['Canon'], MPN: ['2514A002'], Type: ['Standard'] };
+    const world = await createWorld({ itemSpecifics: JSON.stringify(approved) });
+    const target = targetArguments(world.revision.revisionDigest);
+    const ledger = ['--migration-store', world.migrationDatabasePath];
+    await world.run(establishArguments(world));
+    await world.run(['preflight-create', ...target]);
+    const manifestDigest = lastJson(world.stdout).manifestDigest as string;
+    const exact = listedWorkspace();
+    const detail = exact.ebayDetail!;
+    type Ids = { brand: string | null; mpn: string | null; upc: string[]; ean: string[]; isbn: string[]; epid: string | null };
+    const ids: Ids = { brand: 'Canon', mpn: '2514A002', upc: [], ean: [], isbn: [], epid: null };
+    const shape = (input: {
+      listingAspects?: Record<string, string[]>; listingIds?: Ids;
+      inventoryAspects?: Record<string, string[]>; inventoryIds?: Ids;
+    }): ListingWorkspaceDto => ({
+      ...exact, ebayDetail: { ...detail,
+        actual: { ...detail.actual, aspects: input.listingAspects ?? { Type: ['Standard'] },
+          identifiers: input.listingIds ?? ids },
+        management: { ...detail.management, inventoryItem: { ...detail.management.inventoryItem!,
+          aspects: input.inventoryAspects ?? { Type: ['Standard'] }, identifiers: input.inventoryIds ?? ids } },
+      },
+    });
+
+    // A different identifier value on either read stays a mismatch and names
+    // only the field, so the next incident shows exactly what eBay changed.
+    await world.run(['dispatch-create', ...target, '--manifest-digest', manifestDigest, ...ledger], {
+      readCreatedWorkspace: async () => shape({ inventoryIds: { ...ids, mpn: '2514A003' } }),
+    });
+    const sent = lastJson(world.stdout);
+    expect(sent).toMatchObject({
+      listingId: LISTING_ID, status: 'dispatched-unresolved', specificsStatus: 'mismatch',
+      unresolvedCode: 'CREATE_SPECIFICS_MISMATCH', specificsDifferences: ['MPN'],
+    });
+    expect(world.stdout.join('')).not.toContain('2514A003');
+    const reconcile = ['reconcile', '--action', 'create', ...target, ...ledger,
+      '--job-id', sent.jobId as string, '--attempt-id', sent.attemptId as string];
+    for (const dto of [
+      // A present specific must still match, whatever the identifier says.
+      shape({ listingAspects: { Brand: ['Nikon'], Type: ['Standard'] } }),
+      // The Inventory brand cannot stand in for one missing from GetItem.
+      shape({ listingIds: { ...ids, brand: null } }),
+      shape({ listingIds: { ...ids, brand: 'canon' } }),
+    ]) {
+      world.setWorkspace(dto);
+      await world.run([...reconcile, '--accept-absent']);
+      expect(lastJson(world.stdout)).toMatchObject({
+        status: 'unresolved', resolution: null, unresolvedCode: 'CREATE_SPECIFICS_MISMATCH', specificsDifferences: ['Brand'],
+      });
+    }
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toMatchObject({ jobId: sent.jobId });
+
+    // The shape eBay returned in production now verifies and closes the
+    // original attempt with no further write.
+    world.setWorkspace(shape({}));
+    await world.run(reconcile);
+    expect(lastJson(world.stdout)).toMatchObject({
+      status: 'reconciled', resolution: 'resolved_existing', specificsStatus: 'verified', externalWritesPerformed: 0,
+    });
+    expect(lastJson(world.stdout)).not.toHaveProperty('specificsDifferences');
+    expect(world.adapterCalls).toEqual(['putInventoryItem', 'createOffer', 'publishOffer']);
+    expect(findUnresolvedListingCreateFromArgv(ledger, SKU, true)).toBeNull();
+  });
+
   it('never treats a readback timeout as a failed write, successful publish or cleanup authorization', async () => {
     const world = await createWorld();
     const target = targetArguments(world.revision.revisionDigest);
