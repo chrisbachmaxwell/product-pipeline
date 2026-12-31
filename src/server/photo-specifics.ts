@@ -209,6 +209,16 @@ export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySch
   if (model || input.brand) proposed.Brand = [model?.brand ?? input.brand!];
   if (input.mpn && (model || /-U/i.test(input.sku))) proposed.MPN = [input.mpn.replace(/-(?:OB|DISP)$/i, '')];
   if (model?.mount && input.categoryId === '3323') proposed.Mount = [model.mount];
+  // Incident #309: an unmatched product had no source for a Model the
+  // category requires, so every Publish All run skipped it for manual entry.
+  // Use the Shopify manufacturer part number already trusted for MPN above;
+  // identifyPhotoModel accepts an MPN as the Model of reviewed products too.
+  // A free-text title parse is not used: it yields fragments ("Pocket").
+  // Only when eBay requires Model; saved values and verified models win.
+  const modelRequired = schema?.aspects.some(rule => key(rule.name) === 'model' && rule.required) ?? false;
+  if (!model && modelRequired && proposed.MPN && !proposed.Model && !valuesOf(input.existing, 'Model').length) {
+    proposed.Model = proposed.MPN;
+  }
   // Common marketplace labels differ across leaf categories. Map only
   // equivalent names from the returned schema, never adjacent concepts.
   for (const [name, alias] of [['Maximum Resolution', 'Max Resolution'], ['Screen Size', 'Display Size']]) {

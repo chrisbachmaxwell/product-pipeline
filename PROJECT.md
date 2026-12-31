@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Fill a required Model from the Shopify part number (incident #309)
+
+Publish All skipped `25472-U668` with `Required by eBay: Model.` on every run. Since the 2026-12-29 specifics change, only the 31 reviewed model records supply Model, so any other product in a category that requires it waited for manual entry. `preparePhotoSpecifics` (`src/server/photo-specifics.ts`) now proposes the trusted Shopify MPN (the SKU before `-U`) as Model when the full category schema marks Model required, no verified model matched, and neither the draft nor the operator saved one. It still goes through the full-category filter and the normal revision, preflight and post-publish checks. Title parsing is still not used, and identity conflicts still stop the item. Regression tests are in `src/server/photo-specifics.test.ts`. No provider calls were made, and no protected path changed.
+
 ### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
 
 The [order importer](docs/ORDER_IMPORT.md) sets the Shopify shipping title and code to `2 Day Air`, `3 Day Ground` or `next day air` for matching services. The operator included ordinary UPS Ground in the three-day rule. Matching free USD shipments get a zero-priced line. Additional details retain the original service. The import tests cover carrier conflicts, exact casing, discounts, free delivery, payment and duplicate protection. No existing orders are rewritten.
