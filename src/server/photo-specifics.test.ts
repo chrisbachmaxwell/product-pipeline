@@ -133,3 +133,36 @@ describe('manufacturer and unit evidence', () => {
     expect(preparePhotoSpecifics(camera, null).review.length).toBeGreaterThan(0);
   });
 });
+
+describe('incident #309: a category that requires Model, for a product outside the reviewed set', () => {
+  const requiresModel = (categoryId: string): EbayCategorySchema => {
+    const base = fixture(categoryId);
+    return { ...base, aspects: base.aspects.map(rule => rule.name === 'Model' ? { ...rule, required: true } : rule) };
+  };
+  const unknown = gear('25472', 'Example Brand Accessory 25472 (#668) *USED*', '48515', 'Example Brand');
+
+  it('supplies the Shopify part number as Model instead of skipping for manual entry', () => {
+    const before = preparePhotoSpecifics(unknown, fixture('48515'));
+    expect(before.aspects).not.toHaveProperty('Model');
+    const result = preparePhotoSpecifics(unknown, requiresModel('48515'));
+    expect(result.review).toEqual([]);
+    expect(result.review.join(' ')).not.toContain('Required by eBay');
+    expect(result.aspects).toMatchObject({ Brand: ['Example Brand'], MPN: ['25472'], Model: ['25472'] });
+  });
+
+  it('keeps a saved Model and a verified catalog Model, and has no source without a trusted part number', () => {
+    const saved = preparePhotoSpecifics({ ...unknown, existing: { Model: ['Operator Model'] } }, requiresModel('48515'));
+    expect(saved.aspects.Model).toEqual(['Operator Model']);
+    const battery = preparePhotoSpecifics(gear('4132C002', 'Canon LP-E6NH Battery', '43440', 'Canon'), requiresModel('43440'));
+    expect(battery.aspects.Model).toEqual(['LP-E6NH']);
+    const noUnitTag = preparePhotoSpecifics({ ...unknown, sku: '25472', variantSku: '25472' }, requiresModel('48515'));
+    expect(noUnitTag.aspects).not.toHaveProperty('Model');
+    expect(noUnitTag.review).toContain('Required by eBay: Model.');
+  });
+
+  it('never fills Model on conflicting identity evidence', () => {
+    const conflict = preparePhotoSpecifics({ ...camera, brand: 'Nikon' }, requiresModel('31388'));
+    expect(conflict.additions).toEqual({});
+    expect(conflict.review.length).toBeGreaterThan(0);
+  });
+});
