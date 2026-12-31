@@ -6,10 +6,18 @@ Open the item in **Listings**. Check the Shopify SKU, the selected eBay leaf cat
 
 - Shopify supplies the exact variant, vendor, barcode and unit description. ProductPipeline compares the unmodified SKU and derives the manufacturer part using the store's unit suffix convention. Only lookup keys normalize punctuation and known display/open-box suffixes. The listing SKU stays unchanged.
 - The [reviewed model records](../src/server/photo-model-data.ts) cite manufacturer specifications and supporting retail identifiers. Match a valid UPC/EAN or a known part number and corroborate it with title, brand, category, generation, kit and mount. UPC-A and the equivalent zero-prefixed EAN-13 compare equally. A UPC missing its leading zero still has to pass its check digit. A title alone cannot select a catalog entry.
-- A product outside the reviewed set gets only source facts and conservative title defaults. Check the warning for gaps. Unverified optional specifics stay blank. If identifiers conflict, check the actual unit, correct the source or draft as appropriate and refresh before publishing. A missing required field, conflicting identity or unreadable category rules stops the create.
+- A product outside the reviewed set can still use a clear Shopify title and structured specifications. Check the warning for gaps. Unverified optional specifics stay blank. If identifiers conflict, check the actual unit, correct the source or draft as appropriate and refresh before publishing. A missing required field, conflicting identity or unreadable category rules stops the create.
 - Saved operator fields take precedence. An explicit unit label or a charger in the Shopify description's **Includes** list is stronger evidence than retail packaging. The reader uses the unit record carried in Shopify. It does not connect to a separate Bench system. A USB cable does not establish charger inclusion. Neither a model match nor a kit UPC establishes accessories, warranty or shutter count.
 - The live [eBay category rules](https://developer.ebay.com/api-docs/commerce/taxonomy/resources/category_tree/methods/getItemAspectsForCategory) control field names, allowed values, length, dependencies and the number of values. The small suggestion list in the editor is only a preview. New listing creates keep catalog content import disabled. There is no automatic acceptance of Seller Hub suggestions or AI fallback.
 - The single-item and Publish All paths save the same category-checked data in a local revision. An old draft can require a refresh. Both preflight and dispatch check the approved revision against fresh evidence. Changes require another revision and approval. No model lookup changes price, quantity, condition, identifiers or offer terms.
+
+## When Publish All reports missing specifics
+
+**Required by eBay** means the draft check stopped before sending a listing. The sync banner groups products with the same missing fields. Open each product's **Item specifics** for its own requirements.
+
+1. Check the eBay category and Shopify title. For cameras, include the manufacturer, body model, generation and camera type. A kit such as `Nikon D3100 DSLR w/ 18-55mm Lens` uses the body model `D3100`. The unit number, lens, recording resolution and SKU cannot substitute for the model.
+2. For lenses, check the focal length, mount, focus mechanism and maximum aperture. The importer can read individual rows such as `Nikon F mount`, `Hyper Sonic Motor autofocus` and `f/1.8 maximum aperture` in a **Key Features** or **Specifications** list. A focal range supports Zoom. Text in a condition report about testing zoom or autofocus cannot establish either property.
+3. If information is still missing, enter verified values in the draft. Keep manual choices consistent with the selected category. Check conflicts against the actual unit. Save, review, then publish. The next Publish All run checks these fields again.
 
 ## Checking a publish
 

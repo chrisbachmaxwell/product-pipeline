@@ -23,6 +23,16 @@ interface HelpArticle {
 
 const articles: HelpArticle[] = [
   {
+    question: 'Why did Publish All skip a camera or lens with a Required by eBay warning?',
+    category: 'eBay',
+    sort_order: 43,
+    answer: `The draft check stopped before sending this listing. One warning can cover several products with the same missing fields.
+
+1. Open the product in Listings and check the eBay category and Item specifics.
+2. For cameras, check the body model, generation and type in the Shopify title. For lenses, check the focal length, mount, maximum aperture and focus type in the title or the Key Features or Specifications list. A condition report about testing the lens is insufficient.
+3. Confirm any missing facts on the unit. Correct conflicting Shopify data or fill the remaining fields in the draft, save and review. Publish All checks the draft again on the next run.`,
+  },
+  {
     question: 'How does ProductPipeline fill and verify eBay item specifics?',
     category: 'eBay',
     sort_order: 44,

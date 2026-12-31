@@ -130,6 +130,46 @@ function databasePath(): string {
 }
 
 describe('local listing draft service', () => {
+  it.each([
+    ['publish-all', '3323', 'Sigma', 'Sigma ART 135mm DG Lens for Nikon F', {
+      Mount: ['Nikon F'], Type: ['Telephoto'], 'Focus Type': ['Auto'], 'Maximum Aperture': ['f/1.8'],
+    }],
+    ['shopify-user:1', '11724', 'Canon', 'Canon EOS C100 Mark II Cinema Camera Body', {
+      Type: ['Cinema Camera'], Model: ['EOS C100 Mark II'],
+    }],
+  ] as const)('retains new source facts on save and preflight for %s', async (actor, categoryId, brand, title, expected) => {
+    const sku = 'TEST-U001';
+    const current: ListingWorkspaceDto = {
+      ...workspace({ listed: false, title, sku }),
+      shopifyContent: { variantSku: sku, brand, mpn: 'TEST', upc: null, imageUrls: [],
+        descriptionHtml: categoryId === '3323'
+          ? '<p>Key Features</p><ul><li>f/1.8 maximum aperture</li><li>Hyper Sonic Motor autofocus</li></ul>' : null },
+      listingDefaults: { categoryId, categoryName: 'Photography', conditionId: '3000',
+        conditionDescription: 'Excellent', fulfillmentPolicyId: '123', returnPolicyId: '456',
+        paymentPolicyId: '789', merchantLocationKey: 'main' },
+    };
+    const readSchema = async () => ({
+      available: true, categoryId, aspects: Object.keys(expected).map(name => ({
+        name, required: true, mode: 'FREE_TEXT' as const, values: [], cardinality: 'SINGLE' as const,
+      })),
+    });
+    const db = databasePath();
+    const service = createListingDraftService({ readSchema, readWorkspace: async () => current,
+      databasePath: () => db, writerInstanceReady: () => true });
+    const dto = await service.get(current.catalog.id, true);
+    expect(dto.specificsReview?.review).toEqual([]);
+    const request = body({ sourceDigest: dto.base.sourceDigest, ebayDigest: dto.base.ebayDigest }, null);
+    const saved = await service.save(parseSaveListingDraftRequest(request), actor);
+    expect(saved.specificsReview).toMatchObject({ review: [], changed: false });
+    const store = openListingControlStoreReadOnly({ databasePath: db, expectedScope: LISTING_DRAFT_SCOPE });
+    try {
+      const revision = store.getLatestRevision(dto.identity.shopifyVariantGid)!;
+      expect(JSON.parse(revision.fields.find(f => f.field === 'item_specifics')!.proposedValue!)).toEqual(expected);
+      expect(await reviewCreateSpecifics(deriveListingDraftBasis(current), revision, readSchema))
+        .toMatchObject({ changed: false, review: [] });
+    } finally { store.close(); }
+  });
+
   it.each(['shopify-user:1', 'publish-all'])('preserves the same approved category and unit data for %s', async actor => {
     const sku = 'DSCRX100M5B-U123';
     const current: ListingWorkspaceDto = {

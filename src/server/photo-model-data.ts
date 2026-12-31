@@ -195,6 +195,17 @@ export const PHOTO_MODELS: readonly PhotoModel[] = [
     [sony('SEL2470GM') + 'spec.html', sony('SEL2470GM'), store('sony-24-70mm-f2-8-fe-gm-e-mount-full-frame-lens')]),
   lens('Sony', 'SEL2470GM2', ['027242923775'], 'Sony E', ['FE 24-70mm f/2.8 GM II'], '24-70', '2.8', '82',
     [sony('SEL2470GM2') + 'spec.html', store('sony-fe-24-70mm-f2-8-gm-ii-lens')]),
+  // Sigma identifies the original Nikon F version by barcode 00-85126-30055-5.
+  // 302972 is the store's part key. DX on its own is only a sensor format.
+  {
+    id: 'sigma-30-ex-dc-nikon-f', brand: 'Sigma', kind: 'lens', categoryIds: ['3323'],
+    mpns: ['302972'], upcs: ['085126300555'], mount: 'Nikon F',
+    aliases: ['30mm f/1.4 EX DC HSM for Nikon', '30mm f/1.4 DC HSM Lens for Nikon DX'],
+    sources: ['https://www.sigma-global.com/en/lenses/30_14/', 'https://www.sigma-global.com/en/lenses/a013_30_14/'],
+    aspects: {
+      Type: ['Standard'], 'Focal Length': ['30mm'], 'Maximum Aperture': ['f/1.4'], 'Focus Type': ['Auto'],
+    },
+  },
   // Sigma's original product barcodes and the retailer's later US UPCs
   // identify the same two mount-specific product numbers.
   lens('Sigma', '592965', ['085126592653', '198983592657'], 'Sony E',

@@ -1,5 +1,7 @@
-import { deriveCameraAspects, deriveLensAspects } from './camera-aspect-derivation.js';
+import { deriveLensAspects } from './camera-aspect-derivation.js';
 import { filterCategoryAspects, type EbayCategorySchema } from './filter-category-aspects.js';
+import { cameraTitleFacts } from './camera-title-facts.js';
+import { lensMounts, lensSourceFacts } from './lens-source-facts.js';
 import { PHOTO_MODELS, type PhotoModel } from './photo-model-data.js';
 
 type Specifics = Readonly<Record<string, readonly string[]>>;
@@ -29,17 +31,6 @@ export function checkedGtin(input: string | null): string | null {
   const sum = Array.from(digits).reduce((n, d, i) => n + Number(d) * (i % 2 ? 3 : 1), 0);
   return sum % 10 === 0 ? digits : null;
 }
-
-const mountPatterns: [RegExp, string][] = [
-  [/\b(?:sony (?:e|fe)|e[- ]mount|fe\s*\d)/i, 'Sony E'],
-  [/\b(?:leica l\b|l[- ]mount)/i, 'Leica L'],
-  [/\b(?:canon )?rf(?:[- ]?s)?\b/i, 'Canon RF'],
-  [/\b(?:canon )?ef(?:[- ]?[sm])?\b/i, 'Canon EF'],
-  [/\b(?:nikon z|nikkor z|z[- ]mount)\b/i, 'Nikon Z'],
-  [/\b(?:nikon f|f[- ]mount)\b/i, 'Nikon F'],
-  [/\b(?:fuji(?:film)? x|x[- ]mount)\b/i, 'Fujifilm X'],
-  [/\b(?:micro four thirds|mft|m4\/3)\b/i, 'Micro Four Thirds'],
-];
 
 function titleMatches(model: PhotoModel, title: string): boolean {
   const text = title.replace(/\(#\w+\)|\*[^*]*\*/g, ' ').replace(/[–—]/g, '-');
@@ -75,8 +66,8 @@ function titleMatches(model: PhotoModel, title: string): boolean {
   if (model.kind === 'body' && kit || model.kind === 'kit' && (!kit || /\bbody only\b/i.test(text))) return false;
   if (model.kind === 'lens') {
     if (/\b(?:body|kit|adapter|cap|hood|collar|filter|case)\b/i.test(text.split(/\bwith\b|\bw\//i)[0]!)) return false;
-    if (model.mount && mountPatterns.some(([pattern, mount]) =>
-      pattern.test(text) && key(mount) !== key(model.mount!))) return false;
+    if (model.mount && lensMounts(text).some(mount => key(mount) !== key(model.mount!))) return false;
+    if (model.id === 'sigma-30-ex-dc-nikon-f' && /\b(?:art|dn|contemporary|sports?)\b/i.test(text)) return false;
     const focal = deriveLensAspects(text + ' Lens');
     for (const name of ['Focal Length', 'Maximum Aperture']) {
       const spec = model.aspects[name]?.[0];
@@ -115,6 +106,9 @@ export function identifyPhotoModel(input: PhotoInput, models: readonly PhotoMode
     review.push('The UPC and manufacturer part number do not identify one version.');
   }
   if (model) {
+    if (model.id === 'sigma-30-ex-dc-nikon-f' && !byCode.includes(model)) {
+      review.push('Confirm the original Sigma 30mm edition with its Nikon F barcode.');
+    }
     if (!input.brand && !byCode.length) review.push('Verify the brand or barcode for this part number.');
     if (input.brand && key(model.brand) !== key(input.brand)) review.push('Check the manufacturer against the product identifier.');
     if (!model.categoryIds.includes(input.categoryId)) review.push('Check the eBay category against the identified model.');
@@ -137,17 +131,20 @@ export function identifyPhotoModel(input: PhotoInput, models: readonly PhotoMode
   return { model: review.length ? undefined : model, review };
 }
 
-// Read only explicit unit labels and whole rows in the store's Includes
-// section. A battery, charging cable, stock photo, or absence from that
-// list says nothing about whether this used unit comes with a charger.
-export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml'>) {
-  const facts: Record<string, string[]> = {};
-  const review: string[] = [];
-  const rows = (input.descriptionHtml ?? '').slice(0, 40_000)
+function descriptionRows(html: string | null) {
+  return (html ?? '').slice(0, 40_000)
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<\/(?:ul|ol)>/gi, '\n/End list/\n')
     .replace(/<\/?(?:li|p|br|h[1-6]|div|ul|ol)\b[^>]*>/gi, '\n')
     .replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').split(/\n/).map(s => s.trim()).filter(Boolean);
+}
+
+// Read only explicit unit labels and whole rows in the store's Includes
+// section. A battery, charging cable, stock photo, or absence from that
+// list says nothing about whether this used unit comes with a charger.
+export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml'>, rows = descriptionRows(input.descriptionHtml)) {
+  const facts: Record<string, string[]> = {};
+  const review: string[] = [];
   const add = (name: string, value: string) => {
     if (facts[name] && key(facts[name][0]!) !== key(value)) review.push('Conflicting unit details for ' + name + '.');
     else facts[name] = [value];
@@ -171,36 +168,41 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
   return { facts, review };
 }
 
-// For products outside the reviewed catalog only use directly stated facts.
-// In particular a maker's name is not evidence of a focus mechanism.
-function titleFacts(input: PhotoInput): Specifics {
-  const { title, categoryId } = input;
-  if (categoryId === '3323') {
-    const facts = deriveLensAspects(title);
-    delete facts['Focus Type'];
-    if (/\bmanual focus\b|\bMF\b/i.test(title)) facts['Focus Type'] = ['Manual'];
-    else if (/\bauto(?:matic)?[ -]?focus\b|\bAF\b/i.test(title)) facts['Focus Type'] = ['Auto'];
-    const types = ['Macro', 'Fisheye', 'Zoom', 'Wide Angle', 'Telephoto', 'Standard']
-      .filter(t => new RegExp('\\b' + t + '\\b', 'i').test(title));
-    if (types.length === 1) facts.Type = types;
-    else delete facts.Type;
-    const mounts = mountPatterns.filter(([pattern]) => pattern.test(title));
-    if (mounts.length !== 1 || !facts.Mount) delete facts.Mount;
-    return facts;
+// Use explicit store evidence on products outside the reviewed catalog.
+// A separate draft title may confirm or contradict the source, never supply
+// new product facts on its own.
+function sourceFacts(input: PhotoInput, rows: string[], schema: EbayCategorySchema | null, review: string[]): Specifics {
+  const derive = (title: string, features: string[]) => input.categoryId === '3323'
+    ? lensSourceFacts(title, features, review)
+    : cameraTitleFacts(title, input.categoryId, schema, input.brand);
+  const facts = derive(input.title, rows);
+  if (input.draftTitle && input.draftTitle !== input.title) {
+    const draft = derive(input.draftTitle, []);
+    for (const [name, values] of Object.entries(draft)) {
+      if (facts[name] && facts[name][0] !== values[0]) review.push('Check the draft ' + name + ' against Shopify.');
+    }
   }
-  if (categoryId === '31388' || categoryId === '15230') {
-    const { Type } = deriveCameraAspects(title);
-    return Type ? { Type } : {};
-  }
-  return {};
+  return facts;
 }
 
 export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySchema | null,
   models: readonly PhotoModel[] = PHOTO_MODELS) {
   const { model, review } = identifyPhotoModel(input, models);
-  const unit = unitSpecifics(input);
+  const rows = descriptionRows(input.descriptionHtml);
+  const unit = unitSpecifics(input, rows);
   review.push(...unit.review);
-  const proposed: Record<string, readonly string[]> = { ...(model?.aspects ?? titleFacts(input)) };
+  // A catalog match must not mask conflicting specifications on the unit.
+  if (model?.kind === 'lens') {
+    const source = lensSourceFacts(input.title, rows, review);
+    for (const name of ['Mount', 'Focal Length', 'Maximum Aperture', 'Focus Type']) {
+      const expected = name === 'Mount' ? model.mount : model.aspects[name]?.[0];
+      const actual = source[name]?.[0];
+      if (actual && expected && actual !== expected && expected !== 'Auto & Manual') {
+        review.push('Check the Shopify ' + name + ' against the identified lens.');
+      }
+    }
+  }
+  const proposed: Record<string, readonly string[]> = { ...(model?.aspects ?? sourceFacts(input, rows, schema, review)) };
   // These fields cannot be inferred from a model, even if a future record
   // accidentally includes the contents of the original retail box.
   for (const name of Object.keys(proposed)) {
@@ -230,7 +232,7 @@ export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySch
       notes.push('The saved ' + name + ' differs from the unit record. Check the override.');
     }
   }
-  if (!model && !review.length) notes.push('No verified model match. Only explicit facts can be used. Review the item specifics.');
+  if (!model && !review.length) notes.push('No verified model match. Review the item specifics derived from Shopify.');
   if (filtered.skipped.length) notes.push('Check unsupported values for ' + filtered.skipped.join(', ') + '.');
   return { modelId: model?.id ?? null, sources: model?.sources ?? [], additions,
     aspects: { ...input.existing, ...additions }, review, notes };

@@ -1,6 +1,6 @@
 # ProductPipeline — PROJECT.md
 
-> **Last updated: 2026-12-30. Any agent working on this project MUST update this file before finishing.**
+> **Last updated: 2026-12-31. Any agent working on this project MUST update this file before finishing.**
 >
 > **Current direction:** `PROJECT_BRAIN.md` is the canonical project orientation and safety boundary. This file retains detailed architecture, historical intent, decisions, and changelog context. Where they conflict, follow the brain and verify current source.
 
@@ -345,6 +345,10 @@ Test files: `src/services/__tests__/`
 10. **Complete the parity evidence chain** — Run the reviewed local collector only after exact ephemeral read authority and signing context are supplied; obtain a fresh independently signed Marketplace Connect attestation/export; then translate all three source artifacts into reconciliation v2 with an archival verification context
 
 ## Recent Changes
+
+### 2026-12-31: Restore required camera and lens specifics for Publish All
+
+Six warnings covered 14 drafts without a reviewed model match. Shared draft preparation now recognizes camera body designations and cinema types, lens ranges and mounts, and explicit lens specifications in Shopify's structured lists. A verified barcode distinguishes the original Sigma 30mm EX Nikon F edition. Catalog checks, manual overrides, complete category validation and saved-listing verification remain in place. Tests cover the affected product families, conflicting evidence and saved revisions on both publish paths. See [how to review skipped drafts](docs/PHOTO_SPECIFICS.md#when-publish-all-reports-missing-specifics).
 
 ### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
 
