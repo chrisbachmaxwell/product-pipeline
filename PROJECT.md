@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Fill required lens specifics for unfamiliar lenses (incident #312)
+
+Publish All skipped `240955-U811` with "Required by eBay: Type, Focus Type, Maximum Aperture, Mount." The 2026-12-29 photographic-specifics change replaced the earlier lens deriver with stricter title rules for lenses outside the reviewed model set. Those rules dropped the L69/L73 conventions for Focus Type and Type. They also derived nothing unless the title said "Lens", and kept Mount only if a second, shorter pattern list matched. In category 3323 `src/server/photo-specifics.ts` now treats the category as proof that the item is a lens. It restores Type from the focal length and defaults Focus Type to `Auto & Manual` when the title has no marker. It keeps the derived Mount unless the title names a different mount. A Leica M title gives Manual. Makers that sell both manual and autofocus lenses (Zeiss, Voigtländer, Samyang, Rokinon, Laowa, Mitakon) still need a marker. Camera and kit titles, conflicting mounts and conflicting type words still stop for review. Regression tests are in `src/server/photo-specifics.test.ts`. No provider calls were made.
+
 ### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
 
 The [order importer](docs/ORDER_IMPORT.md) sets the Shopify shipping title and code to `2 Day Air`, `3 Day Ground` or `next day air` for matching services. The operator included ordinary UPS Ground in the three-day rule. Matching free USD shipments get a zero-priced line. Additional details retain the original service. The import tests cover carrier conflicts, exact casing, discounts, free delivery, payment and duplicate protection. No existing orders are rewritten.

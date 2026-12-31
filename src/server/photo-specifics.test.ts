@@ -133,3 +133,38 @@ describe('manufacturer and unit evidence', () => {
     expect(preparePhotoSpecifics(camera, null).review.length).toBeGreaterThan(0);
   });
 });
+
+describe('unfamiliar lenses in the lens category (incident #312)', () => {
+  const lensSchema: EbayCategorySchema = {
+    available: true, categoryId: '3323',
+    aspects: ['Brand', 'Type', 'Focus Type', 'Maximum Aperture', 'Mount', 'Focal Length', 'MPN'].map(name => ({
+      name, required: ['Brand', 'Type', 'Focus Type', 'Maximum Aperture', 'Mount'].includes(name),
+      usage: 'RECOMMENDED' as const, mode: 'FREE_TEXT' as const, cardinality: 'SINGLE' as const, values: [],
+    })),
+  };
+  const lens = (title: string, brand: string) =>
+    preparePhotoSpecifics({ ...gear('UNLISTED1', title, '3323', brand), sku: '240955-U811', variantSku: '240955-U811' }, lensSchema);
+
+  it.each([
+    ['Sigma 24-70mm f/2.8 DG DN Art for Sony E (#811) *USED*', 'Sigma',
+      { Type: ['Zoom'], 'Focus Type': ['Auto & Manual'], 'Maximum Aperture': ['f/2.8'], Mount: ['Sony E'] }],
+    ['Nikon AF-S Nikkor 85mm f/1.8G Lens (#811) *USED*', 'Nikon',
+      { Type: ['Telephoto'], 'Focus Type': ['Auto'], 'Maximum Aperture': ['f/1.8'], Mount: ['Nikon F'] }],
+    ['Canon EF-S 10-22mm f/3.5-4.5 USM Wide Angle Lens', 'Canon',
+      { Type: ['Wide Angle'], 'Focus Type': ['Auto & Manual'], 'Maximum Aperture': ['f/3.5'], Mount: ['Canon EF-S'] }],
+  ])('fills every required lens field from the title: %s', (title, brand, expected) => {
+    const result = lens(title, brand);
+    expect(result.review).toEqual([]);
+    expect(result.additions).toMatchObject(expected);
+  });
+
+  it('still asks for review when the title cannot support a value', () => {
+    expect(lens('Rokinon 14mm f/2.8 Lens for Canon EF', 'Rokinon').review)
+      .toContain('Required by eBay: Focus Type.');
+    expect(lens('Sigma 35mm f/1.4 Art Lens for Canon EF and Nikon F', 'Sigma').review)
+      .toContain('Required by eBay: Mount.');
+    const kit = lens('Canon EOS R6 Mirrorless Camera with RF 24-105mm f/4 Lens', 'Canon');
+    expect(Object.keys(kit.additions).sort()).toEqual(['Brand', 'MPN']);
+    expect(kit.review).toContain('Required by eBay: Type, Focus Type, Maximum Aperture, Mount.');
+  });
+});
