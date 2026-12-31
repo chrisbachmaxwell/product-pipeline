@@ -113,11 +113,17 @@ export function createListingPublishAllRouter(
       return;
     }
     const result = startPublishAllRun(principal.actorId, dependencies, approvals);
+    if (result.unarmed) {
+      res.status(409).json({ error: 'Publishing is not configured correctly on the server', code: 'PUBLISH_NOT_ARMED' });
+      return;
+    }
     if (!result.started) {
+      const current = getPublishAllStatus();
       res.status(409).json({
-        error: 'Another publish is already running',
+        error: current.state === 'running' ? 'An existing batch is running. Check its progress below.'
+          : 'An individual listing action is in progress. This batch did not start. Wait for that action to finish and try again.',
         code: 'PUBLISH_BUSY',
-        ...getPublishAllStatus(),
+        ...current,
       });
       return;
     }

@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31 — Show the batch while startup verification finishes
+
+A signed-in Publish all ready request can wait behind a single in-progress startup check. Stop cancels the waiting batch. Additional requests stay blocked and an active batch clears the stale busy error. Invalid configuration and single-listing work have distinct messages. Deployment is deferred while the operator's confirmed batch runs.
+
 ### 2026-12-31 — Prepare accessory and lens specifics before Publish All
 
 The stopped batch exposed missing accessory types, models and microphone form factors. Draft preparation now checks reviewed Canon, DJI, Atomos and Sigma accessories, structured accessory evidence and appropriate eBay category suggestions. It recognizes more lens labels, focus drives and verified optical editions. A mismatched kit identifier remains in review. Existing draft, preflight, live verification, pricing, inventory and order controls are unchanged.

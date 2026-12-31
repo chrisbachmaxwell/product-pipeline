@@ -325,6 +325,17 @@ describe('listing publish-all route', () => {
     expect(response.body.code).toBe('PUBLISH_NOT_ARMED');
   });
 
+  it('distinguishes invalid configuration from a busy publisher', async () => {
+    armEnv();
+    process.env.PUBLISH_DISPATCH_ARGV = '[]';
+    const h = harness({ kind: 'shopify_session' });
+    const response = await request(h.app, 'POST', {});
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('PUBLISH_NOT_ARMED');
+    expect(h.calls).toEqual([]);
+    expect(tryAcquirePublishLock()).toBe(true);
+  });
+
   it('refuses while another publish holds the shared lock', async () => {
     armEnv();
     expect(tryAcquirePublishLock()).toBe(true);
@@ -332,6 +343,7 @@ describe('listing publish-all route', () => {
     const response = await request(h.app, 'POST', {});
     expect(response.status).toBe(409);
     expect(response.body.code).toBe('PUBLISH_BUSY');
+    expect(response.body.error).toContain('This batch did not start');
     expect(h.calls).toHaveLength(0);
   });
 
