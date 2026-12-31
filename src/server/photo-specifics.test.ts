@@ -133,3 +133,38 @@ describe('manufacturer and unit evidence', () => {
     expect(preparePhotoSpecifics(camera, null).review.length).toBeGreaterThan(0);
   });
 });
+
+describe('incident #306: lens Type and Mount stated in the title', () => {
+  const lensSchema = (): EbayCategorySchema => {
+    const base = fixture('3323');
+    return { ...base, aspects: base.aspects.map(rule =>
+      ['Brand', 'Type', 'Mount'].includes(rule.name) ? { ...rule, required: true } : rule) };
+  };
+  const lens = (mpn: string, title: string, brand = 'Nikon') =>
+    preparePhotoSpecifics({ ...gear(mpn, title, '3323', brand), sku: mpn + '-U110', variantSku: mpn + '-U110' }, lensSchema());
+
+  it.each([
+    ['2196', 'Nikon AF-S DX NIKKOR 18-105mm f/3.5-5.6G ED VR Lens', 'Zoom', 'Nikon F'],
+    ['2177', 'Nikon AF-S DX Zoom-NIKKOR 55-200mm f/4-5.6G ED Lens (#296) *USED*', 'Zoom', 'Nikon F'],
+    ['2201', 'Nikon AF-S NIKKOR 50mm f/1.8G Lens', 'Standard', 'Nikon F'],
+    ['2179', 'Nikon AF-P DX NIKKOR 70-300mm f/4.5-6.3G ED VR Telephoto Zoom Lens', 'Zoom', 'Nikon F'],
+    ['AF07N700', 'Tamron AF 70-300mm f/4-5.6 Di LD Lens for Nikon F', 'Zoom', 'Nikon F'],
+    ['FX23', 'Fujifilm XF 23mm f/2 R WR Lens', 'Wide Angle', 'Fujifilm X'],
+    ['SIG105', 'Sigma 105mm f/2.8 DG DN Macro Art for L-Mount', 'Macro', 'Leica L'],
+  ])('publishes %s with its stated Type and Mount', (mpn, title, type, mount) => {
+    const result = lens(mpn, title, title.split(' ')[0]!);
+    expect(result.review).toEqual([]);
+    expect(result.additions).toMatchObject({ Type: [type], Mount: [mount] });
+  });
+
+  it('leaves Type and Mount blank when the title states conflicting values', () => {
+    const adapted = lens('X1', 'Canon EF 50mm f/1.8 Lens with Sony E adapter', 'Canon');
+    expect(adapted.additions).not.toHaveProperty('Mount');
+    expect(adapted.review).toContain('Required by eBay: Mount.');
+    const fz = lens('X2', 'Nikon AF-S 50mm f/1.8G Lens with FTZ for Nikon Z');
+    expect(fz.additions).not.toHaveProperty('Mount');
+    const both = lens('X3', 'Sigma 10-20mm Fisheye Macro Lens for Canon EF', 'Sigma');
+    expect(both.additions).not.toHaveProperty('Type');
+    expect(both.additions.Mount).toEqual(['Canon EF']);
+  });
+});

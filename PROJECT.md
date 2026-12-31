@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Fill lens Type and Mount from the title again (incident #306)
+
+Publish All skipped five lenses with `Required by eBay: Type, Mount.` For lenses outside the reviewed catalog, `titleFacts` in `src/server/photo-specifics.ts` now keeps the type derived from a stated focal range or length, accepts "Telephoto Zoom" style titles as Zoom and treats `AF-S`/`AF-P`/`AF-D`/`AF-I`/`AF Nikkor` as Nikon F. A single mount stated by either title reader is used. Conflicting mount families or lens types still leave the field blank and the item in review. Category 3323 titles without the word "Lens" are read as lenses. Added regression tests. Checks: `npx tsc --noEmit` passes. `npx vitest run` passes except the known-environmental `src/credential-admin` tests (L6). No provider calls were made.
+
 ### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
 
 The [order importer](docs/ORDER_IMPORT.md) sets the Shopify shipping title and code to `2 Day Air`, `3 Day Ground` or `next day air` for matching services. The operator included ordinary UPS Ground in the three-day rule. Matching free USD shipments get a zero-priced line. Additional details retain the original service. The import tests cover carrier conflicts, exact casing, discounts, free delivery, payment and duplicate protection. No existing orders are rewritten.
