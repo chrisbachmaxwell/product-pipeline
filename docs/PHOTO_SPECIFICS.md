@@ -21,7 +21,7 @@ Open the item in **Listings**. Check the Shopify SKU, the selected eBay leaf cat
 
 ## Checking a publish
 
-Only a fresh, uniquely bound active eBay listing with the approved item specifics on both Trading GetItem and the Inventory item counts as verified. Order within a multi-value field may differ. The check accepts extra unrelated fields. A returned listing number binds the subsequent verification to the same offer and listing. A mismatch or unavailable read leaves the attempt open for reconciliation.
+Only a fresh, uniquely bound active eBay listing with the approved item specifics on both Trading GetItem and the Inventory item counts as verified. Order within a multi-value field may differ. The check accepts extra unrelated fields. An approved Brand or MPN missing from a read's specifics can be confirmed only by the same read's exact product identifier (L161). An unconfirmed result names the affected specifics in `specificsDifferences`. A returned listing number binds the subsequent verification to the same offer and listing. A mismatch or unavailable read leaves the attempt open for reconciliation.
 
 When a listing may be live, check the exact SKU and listing number in Seller Hub first. Compare the saved values with the approved draft. Avoid clearing the offer or publishing a second copy. Use the existing [create reconciliation procedure](LISTING_LIFECYCLE_DISPATCH.md#outcomes-and-recovery) for a delayed read. A repeat verification issues no listing writes. The number of suggestions shown in Seller Hub is not evidence of the saved fields.
 

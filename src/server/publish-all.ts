@@ -1573,6 +1573,10 @@ export function startPublishAllRun(
           record({ sku, title, status: 'published', listingId, ...(notes.length > 0 ? { reason: notes.join(' ') } : {}) });
           info(`[Publish All] ${sku} live as ${listingId}`);
         } else if (listingId !== null || needsSpecificsCheck(dispatched.json)) {
+          const differences = dispatched.json?.specificsDifferences;
+          warn(`[Publish All] ${sku} readback unconfirmed: ${String(dispatched.json?.unresolvedCode ?? dispatchStatus)}`
+            + (Array.isArray(differences) && differences.every((name) => typeof name === 'string')
+              ? ` (specifics not confirmed: ${differences.slice(0, 20).join(', ')})` : ''));
           record({ sku, title, status: 'failed', reason: SPECIFICS_UNCONFIRMED, ...(listingId ? { listingId } : {}) });
         } else if (dispatched.json?.code === 'CREATE_INTENT_ALREADY_RECORDED') {
           record({ sku, title, status: 'skipped', reason: replayBlocker
