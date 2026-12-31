@@ -173,7 +173,7 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
 
 // For products outside the reviewed catalog only use directly stated facts.
 // In particular a maker's name is not evidence of a focus mechanism.
-function titleFacts(input: PhotoInput): Specifics {
+function titleFacts(input: PhotoInput, schema: EbayCategorySchema | null): Specifics {
   const { title, categoryId } = input;
   if (categoryId === '3323') {
     const facts = deriveLensAspects(title);
@@ -188,11 +188,47 @@ function titleFacts(input: PhotoInput): Specifics {
     if (mounts.length !== 1 || !facts.Mount) delete facts.Mount;
     return facts;
   }
-  if (categoryId === '31388' || categoryId === '15230') {
-    const { Type } = deriveCameraAspects(title);
-    return Type ? { Type } : {};
-  }
+  if (CAMERA_CATEGORIES.has(categoryId)) return cameraTitleFacts(input, schema);
   return {};
+}
+
+// Digital, film and video camera categories. eBay can require Model and
+// Type there (incident #305). An unlisted camera still states both in its
+// title, so take them from the title, never from the part number alone.
+const CAMERA_CATEGORIES = new Set(['31388', '15230', '11724']);
+const notACamera = /\b(?:case|cage|charger|grip|protector|housing|strap|hood|battery|adapter|manual|cap|bag|backpack|tripod|flash|speedlite|remote|monitor|microphone|cable|plate|filter|replacement|compatible|for)\b/i;
+const phrase = (text: string, value: string) => new RegExp('(?:^|[^a-z0-9])'
+  + value.trim().toLowerCase().split(/[\s-]+/).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s-]+')
+  + '(?![a-z0-9])', 'i').test(text);
+
+function cameraTitleFacts(input: PhotoInput, schema: EbayCategorySchema | null): Specifics {
+  const title = input.title.replace(/\(#\w+\)|\*[^*]*\*/g, ' ').replace(/[–—]/g, '-').trim();
+  const product = title.split(/\s(?:with|w\/|\+)\s/i)[0]!;
+  const derived = deriveCameraAspects(title);
+  const facts: Record<string, string[]> = {};
+  if (derived.Type) facts.Type = derived.Type;
+  if (notACamera.test(product) || !/\b(?:camera|dslr|slr|mirrorless|camcorder|body)\b/i.test(product)) return facts;
+  let type = derived.Type;
+  if (!type) {
+    // Only a category value the title states as a whole phrase, and only
+    // when exactly one matches. Selection rules are enforced afterwards.
+    const rule = schema?.aspects.find(r => key(r.name) === 'type');
+    const stated = [...new Set(rule?.values ?? [])].filter(v => /[a-z]{3}/i.test(v)
+      && !/^(?:does not apply|other|unknown|digital|camera|video)$/i.test(v.trim()) && phrase(product, v));
+    if (stated.length === 1) type = [stated[0]!];
+  }
+  if (type) facts.Type = type;
+  // The model designation is the title minus the brand and descriptive
+  // words. It must follow the Shopify brand and contain a model number.
+  const named = deriveCameraAspects(product);
+  const brand = named.Brand?.[0];
+  const model = (named.Model?.[0] ?? '').split(/\s[-|,]\s|,/)[0]!
+    .replace(/\b[a-z]{0,3}[- ]?mount\b/gi, ' ')
+    .replace(/\b(?:video|professional|lens|used|only|new|open box)\b/gi, ' ')
+    .replace(/\s+/g, ' ').trim().replace(/^[-|,\s]+|[-|,\s]+$/g, '');
+  if (brand && input.brand && key(brand) === key(input.brand) && /\d/.test(model) && /[a-z]/i.test(model)
+    && model.length >= 2 && model.length <= 65 && model.split(' ').length <= 6) facts.Model = [model];
+  return facts;
 }
 
 export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySchema | null,
@@ -200,7 +236,7 @@ export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySch
   const { model, review } = identifyPhotoModel(input, models);
   const unit = unitSpecifics(input);
   review.push(...unit.review);
-  const proposed: Record<string, readonly string[]> = { ...(model?.aspects ?? titleFacts(input)) };
+  const proposed: Record<string, readonly string[]> = { ...(model?.aspects ?? titleFacts(input, schema)) };
   // These fields cannot be inferred from a model, even if a future record
   // accidentally includes the contents of the original retail box.
   for (const name of Object.keys(proposed)) {
