@@ -346,6 +346,11 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31 — Prepare accessory and lens specifics before Publish All
+
+The stopped batch exposed missing accessory types, models and microphone form factors. Draft preparation now checks reviewed Canon, DJI, Atomos and Sigma accessories, structured accessory evidence and appropriate eBay category suggestions. It recognizes more lens labels, focus drives and verified optical editions. A mismatched kit identifier remains in review. Existing draft, preflight, live verification, pricing, inventory and order controls are unchanged.
+
+
 ### 2026-12-31: Research missing eBay fields, verify live publishes and stop a running batch
 
 New drafts can fill supported model specifications from a matching eBay US Catalog record. A valid barcode or manufacturer part, brand, model, category and compatible edition must agree. The approved draft freezes the result. Added evidence for two Canon 70–200 lenses, Mamiya M645 bodies and the separate PD prism finder. See [verified specifics](docs/PHOTO_SPECIFICS.md).

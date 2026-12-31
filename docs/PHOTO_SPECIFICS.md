@@ -1,5 +1,15 @@
 # Verified eBay item specifics
 
+## Accessory checks
+
+Publish All and the editor check the same product subject, manufacturer, available identifiers and category. A compatible camera or flash can rank ahead of the accessory in eBay suggestions. The app tries one narrower search when needed and still requires a matching eBay leaf. Saved values remain in place. If the displayed product and its identifiers differ, check the physical item and correct the source before publishing.
+
+- Canon documents the [EF-EOS R mount adapter](https://www.usa.canon.com/shop/p/mount-adapter-ef-eos-r), [EF12 II extension tube](https://www.canon.co.uk/store/canon-extension-tube-ef-12-ii/9198A001/) and [ST-E3-RT radio transmitter](https://www.canon.co.uk/cameras/speedlite-transmitter-st-e3-rt/). The [original transmitter identifier](https://www.barcodelookup.com/013803142488) differs from the V2.
+- The [DJI Mic Mini manual](https://dl.djicdn.com/downloads/DJI_Mic_Mini/20251230/DJI_Mic_Mini_User_Manual_EN.pdf#page=11) describes the wearable clip. Check the [one-person edition](https://www.pictureline.com/products/dji-mic-mini-1-person-wireless-mic-system) before selecting its microphone form factor. [Sigma](https://www.sigma-global.com/en/accessories/usb-dock-ud01/) identifies the Canon EF USB dock by its barcode. The bellows and teleconverter each require a matching statement in Key Features or Specifications.
+- Check the [Ninja V monitor](https://www.filmtools.com/atomos-ninja-v-5-4kp60-monitor-recorder-83561.html) against the [five-inch accessory kit](https://www.adorama.com/atomos-5-inch-accessory-kit-shinobi-ninja-monitors-version-ii/p/atomacckt4). The kit part number cannot identify a monitor.
+- [Lens evidence](../src/server/lens-source-facts.ts) includes manufacturer and retail sources for specific Tamron and Sigma editions. The reviewed Mamiya 55mm front-ring photograph identifies a [manual Sekor C](https://kamerastore.com/products/mamiya-55mm-f2-8-sekor-c-mamiya-645). Removing or changing the referenced image prevents the unit-specific suggestion.
+
+
 ## Preparing a listing
 
 Open the item in **Listings**. Check the Shopify SKU, the selected eBay leaf category and the **Item specifics** section in the local draft. A matching model supplies candidates such as series, screen size, resolution, supported battery type and features. Each line in a multi-value field represents one value. Save and review the draft before publishing.
