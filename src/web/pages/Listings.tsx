@@ -21,7 +21,7 @@ import {
 import { ProductIcon, SearchIcon } from '@shopify/polaris-icons';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuthoritativeListings } from '../hooks/useAuthoritativeListings';
-import { apiClient } from '../hooks/useApi';
+import { ApiError, apiClient } from '../hooks/useApi';
 import { usePriceResync } from '../hooks/usePriceResync';
 import {
   formatListingPrice,
@@ -85,7 +85,7 @@ const Listings: React.FC = () => {
     items: Array<{ sku: string; title: string; status: string; listingId?: string; reason?: string }>;
   };
   const [publishAll, setPublishAll] = useState<PublishAllStatus | null>(null);
-  const [publishAllError, setPublishAllError] = useState<string | null>(null);
+  const [publishAllError, setPublishAllError] = useState<{ message: string; busy?: boolean } | null>(null);
   const [priorAttempts, setPriorAttempts] = useState<PriorAttempt[] | null>(null);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -108,8 +108,11 @@ const Listings: React.FC = () => {
         const next = await apiClient.get<PublishAllStatus>('/listing-publish-all');
         if (cancelled) return;
         setPublishAll(next);
-        if (next.state === 'running') timer = setTimeout(() => { void poll(); }, 5000);
-        else void listings.refetch();
+        if (next.state === 'running') {
+          // Progress confirms the existing batch. Keep unrelated errors, including failed stop requests.
+          setPublishAllError(previous => previous?.busy ? null : previous);
+          timer = setTimeout(() => { void poll(); }, 5000);
+        } else void listings.refetch();
       } catch {
         if (!cancelled) timer = setTimeout(() => { void poll(); }, 15000);
       }
@@ -139,9 +142,11 @@ const Listings: React.FC = () => {
       // Older servers reject an empty approval list before starting any run.
       await postPublishAll({ stopRun: publishAll.startedAtUtc, verifyPrevious: [] });
     } catch (error) {
-      setPublishAllError(error instanceof Error
-        ? error.message.replace(/\s*\([A-Z_]+\)\s*$/, '')
-        : 'Could not confirm the stop request. Check the current progress.');
+      setPublishAllError({
+        message: error instanceof Error
+          ? error.message.replace(/\s*\([A-Z_]+\)\s*$/, '')
+          : 'Could not confirm the stop request. Check the current progress.',
+      });
     } finally {
       requestInFlight.current = false;
       setStopping(false);
@@ -169,9 +174,12 @@ const Listings: React.FC = () => {
       setPriorAttempts(null);
       await postPublishAll(approved ? { verifyPrevious: approved } : {});
     } catch (error) {
-      setPublishAllError(error instanceof Error
-        ? error.message.replace(/\s*\([A-Z_]+\)\s*$/, '')
-        : 'Publish-all could not start');
+      setPublishAllError({
+        busy: error instanceof ApiError && error.status === 409 && error.code === 'PUBLISH_BUSY',
+        message: error instanceof Error
+          ? error.message.replace(/\s*\([A-Z_]+\)\s*$/, '')
+          : 'Publish-all could not start',
+      });
     } finally {
       requestInFlight.current = false;
       setStarting(false);
@@ -236,7 +244,7 @@ const Listings: React.FC = () => {
         )}
         {publishAllError && (
           <Banner tone="critical" onDismiss={() => setPublishAllError(null)}>
-            <Text as="p">{publishAllError}</Text>
+            <Text as="p">{publishAllError.message}</Text>
           </Banner>
         )}
         {publishAll && publishAll.state !== 'idle' && (

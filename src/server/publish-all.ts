@@ -150,6 +150,10 @@ export function refusedMissingAspects(json: Record<string, unknown>): string[] {
 
 /** One publish at a time process-wide — shared with the one-item route. */
 let publishLockHeld = false;
+// Only a startup read may hand its still-held lock directly to one operator.
+// A single listing, another batch or a scheduled job never queues a write.
+type StartupCheck = { handoff?: () => void };
+let startupCheck: StartupCheck | null = null;
 export function tryAcquirePublishLock(): boolean {
   if (publishLockHeld) return false;
   publishLockHeld = true;
@@ -658,9 +662,11 @@ async function recheckActiveCreates(
       || !/^[0-9]{1,19}$/.test(ebay.listingId ?? '') || !/^[0-9]{1,19}$/.test(ebay.offerId ?? '')) continue;
     // The periodic run owns the lock. Startup yields to an operator after
     // each probe and abandons the pass if another publish has begun.
+    const check: StartupCheck = {};
     if (!scheduledStep) {
       if (checks > 0) await (dependencies.sleep ?? defaultSleep)(45_000);
       if (!tryAcquirePublishLock()) break;
+      startupCheck = check;
     }
     try {
       const open = lookup(sku);
@@ -685,8 +691,13 @@ async function recheckActiveCreates(
     } catch {
       warn(`[Publish All] unable to verify existing eBay listing for ${sku}`);
     } finally {
-      if (!scheduledStep) releasePublishLock();
+      if (!scheduledStep) {
+        startupCheck = null;
+        if (check.handoff) check.handoff();
+        else releasePublishLock();
+      }
     }
+    if (check.handoff) break;
   }
   return checks;
 }
@@ -722,21 +733,29 @@ export async function reviewPriorAttempts(actor: string, dependencies: PublishAl
 
 /**
  * Start a publish-all run in the background. Returns false when another
- * publish (single or batch) is already holding the lock. The returned
+ * publish (single or batch) is already holding the lock. One manual run
+ * can wait for the startup check to finish under the same lock. The returned
  * promise settles when the run ends but callers normally fire-and-forget.
  */
 export function startPublishAllRun(
   startedBy: string,
   dependencies: PublishAllDependencies = {},
   verifyPrevious: readonly PriorApproval[] = [],
-): { started: boolean; run?: Promise<void> } {
+): { started: boolean; run?: Promise<void>; unarmed?: boolean } {
   const preflightArgv = parseArgvEnv('PUBLISH_PREFLIGHT_ARGV');
   const dispatchArgv = parseArgvEnv('PUBLISH_DISPATCH_ARGV');
   const reconcileArgv = parseArgvEnv('PUBLISH_RECONCILE_ARGV');
   const recoverArgv = parseArgvEnv('PUBLISH_RECOVER_ARGV');
   const recoverReconcileArgv = parseArgvEnv('PUBLISH_RECOVER_RECONCILE_ARGV');
-  if (!preflightArgv || !dispatchArgv) return { started: false };
-  if (!tryAcquirePublishLock()) return { started: false };
+  if (!preflightArgv || !dispatchArgv) return { started: false, unarmed: true };
+  let handoff: Promise<void> | undefined;
+  if (!tryAcquirePublishLock()) {
+    const check = startupCheck;
+    if (!check || check.handoff || status.state === 'running' || !startedBy.startsWith('shopify-user:')) {
+      return { started: false };
+    }
+    handoff = new Promise<void>(resolve => { check.handoff = resolve; });
+  }
 
   const runStep = dependencies.runStep ?? createProcessStepRunner();
   const wait = dependencies.sleep ?? defaultSleep;
@@ -760,7 +779,7 @@ export function startPublishAllRun(
   const refreshSnapshot = dependencies.refreshSnapshot ?? dependencies.getSnapshot
     ?? (async () => (await import('./live-listing-catalog-source.js'))
       .getLiveListingCatalogSnapshot.refresh() as Promise<{ rows: readonly SnapshotRow[] }>);
-  const draftServicePromise: Promise<DraftServiceLike> = dependencies.draftService
+  const loadDraftService = (): Promise<DraftServiceLike> => dependencies.draftService
     ? Promise.resolve(dependencies.draftService)
     : import('./listing-draft-service.js')
       .then((module) => module.createListingDraftService() as unknown as DraftServiceLike);
@@ -782,7 +801,7 @@ export function startPublishAllRun(
   status.totalReady = 0;
   status.maintenanceSku = null;
   status.currentSku = null;
-  status.currentStep = 'Loading your store';
+  status.currentStep = handoff ? 'Waiting for an existing eBay listing check to finish' : 'Loading your store';
   status.stepStartedAtUtc = now();
   status.items = [];
   status.stopReason = null;
@@ -909,7 +928,12 @@ export function startPublishAllRun(
 
   const run = (async (): Promise<void> => {
     try {
-      const draftService = await draftServicePromise;
+      if (handoff) {
+        await handoff;
+        checkStop();
+        step('Loading your store');
+      }
+      const draftService = await loadDraftService();
       const snapshot = await getSnapshot();
       checkStop();
       // Manual Publish all ready only acts on ready rows. Catalog-wide

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  getPublishAllStatus, initPublishAllSchedule, releasePublishLock, startPublishAllRun, tryAcquirePublishLock,
+  getPublishAllStatus, initPublishAllSchedule, releasePublishLock, requestPublishAllStop, startPublishAllRun, tryAcquirePublishLock,
   type PublishAllDependencies,
 } from './publish-all.js';
 
@@ -64,6 +64,37 @@ afterEach(() => {
 });
 
 describe('existing live listing checks', () => {
+  it.each([false, true])('hands a startup read to one manual batch with no overlap (stop %s)', async stop => {
+    const h = harness([active(), active('SECOND', 2)]);
+    const batch = harness([]);
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    h.runStep.mockImplementationOnce(async () => {
+      await gate;
+      throw new Error('probe unavailable');
+    });
+    initPublishAllSchedule(h);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+    expect(startPublishAllRun('schedule', batch).started).toBe(false);
+    const manual = startPublishAllRun('shopify-user:123', batch);
+    expect(manual.started).toBe(true);
+    const current = getPublishAllStatus();
+    expect(current).toMatchObject({ state: 'running', currentStep: expect.stringContaining('Waiting'), currentSku: null });
+    expect(startPublishAllRun('shopify-user:234', batch).started).toBe(false);
+    if (stop) expect(requestPublishAllStop(current.startedAtUtc!)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(batch.getSnapshot).not.toHaveBeenCalled();
+    expect(tryAcquirePublishLock()).toBe(false);
+    finish();
+    await manual.run;
+    expect(h.runStep).toHaveBeenCalledTimes(1);
+    expect(h.sleep).not.toHaveBeenCalled();
+    expect(batch.getSnapshot).toHaveBeenCalledTimes(stop ? 0 : 1);
+    expect(getPublishAllStatus().state).toBe(stop ? 'stopped' : 'finished');
+    expect(tryAcquirePublishLock()).toBe(true);
+  });
+
   it('checks aged attempts once after startup without starting a batch or needing recovery authority', async () => {
     vi.stubEnv('PUBLISH_RECOVER_ARGV', undefined);
     vi.stubEnv('PUBLISH_RECOVER_RECONCILE_ARGV', undefined);

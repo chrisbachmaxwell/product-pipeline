@@ -29,6 +29,12 @@ const articles: HelpArticle[] = [
     answer: `Open Listings and choose Stop this run in the progress banner. Wait for the stopped message. A request already sent to eBay can finish while the app checks the result. The remaining items stay unpublished by this run. A later scheduled run can still pick up eligible products. Closing the tab does not stop the queue.`,
   },
   {
+    question: 'What does waiting for an existing eBay listing check mean?',
+    category: 'eBay',
+    sort_order: 48,
+    answer: `The app accepted your Publish all ready request while it was verifying an older listing after startup. Leave the progress banner open to watch. The batch continues on the server after the check finishes, even if you close Shopify. You can choose Stop this run to cancel the waiting batch. A message saying the batch did not start means another listing action is busy. Wait for it to finish and refresh Listings before trying again.`,
+  },
+  {
     question: 'Why did Publish All skip a camera accessory?',
     category: 'eBay',
     sort_order: 47,

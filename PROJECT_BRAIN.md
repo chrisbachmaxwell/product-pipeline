@@ -613,6 +613,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-31 startup check and manual publishing
+
+The operator saw a busy error after deployment of #321, then confirmed a blue progress banner with an item number. The screenshot does not identify the previous lock holder. A startup verification can produce the same refusal as another publish. The follow-up lets one authenticated batch take the lock after the current startup read finishes. It never replays a failed click. Keep this change undeployed until the running batch finishes.
+
 ### 2026-12-31 accessory and lens draft coverage
 
 The operator stopped the 28-item batch after six early skips. New draft preparation now handles the Canon EF-EOS R adapter, EF12 II, both ST-E3-RT units and the DJI Mic Mini. The pictured Atomos Ninja V has kit identifiers and remains blocked pending an inventory correction. See [reviewed sources](docs/PHOTO_SPECIFICS.md). Two offline passes over 27 recent Shopify records with representative category rules cleared the tested fields on 26. This sample includes products outside the stopped batch. Only the signed-in app can show the actual run, and only eBay readback can confirm a listing. No changes to schedule, dispatch, verification or order sync.
@@ -992,3 +996,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L163 (2026-12-31, product research).** Search the US Catalog by checked barcode or the part before the used-unit suffix and verify the full product by ePID. Require corroborating brand, model, edition and category. Keep model hardware separate from retail-box contents and unit condition. Only draft preparation gets a research reader. Validate the saved revision during dispatch without repeating product research.
 
 - **L164 (2026-12-31, accessory specifics).** The Catalog model check expects a digit and cannot establish every accessory identity. Match the complete subject, identifiers and a compatible eBay leaf before using reviewed accessory facts. Check Form Factor for microphones. A monitor photo cannot make a kit barcode valid. Keep that conflict visible. Bind unit-only lens evidence to the exact reviewed photo and never extend it across editions.
+
+- **L165 (2026-12-31, startup verification).** A PUBLISH_BUSY response alone cannot establish batch progress. Hold the same publish lock continuously across the startup read and waiting operator request, and check Stop before loading the batch. A scheduled run or second click cannot join that wait. A release restarts the in-memory queue and must wait for the current run to end.
