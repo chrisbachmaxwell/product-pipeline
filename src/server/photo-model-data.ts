@@ -204,7 +204,7 @@ export const PHOTO_MODELS: readonly PhotoModel[] = [
     '16-55', '2.8', '67', [sony('SEL1655G') + 'spec.html', store('sony-e-mount-16-55mm-f-2-8-g-lens')]),
   lens('Sony', 'SEL2470GM', ['027242895065'], 'Sony E', ['FE 24-70mm f/2.8 GM'], '24-70', '2.8', '82',
     [sony('SEL2470GM') + 'spec.html', sony('SEL2470GM'), store('sony-24-70mm-f2-8-fe-gm-e-mount-full-frame-lens')]),
-  lens('Sony', 'SEL2470GM2', ['027242923775'], 'Sony E', ['FE 24-70mm f/2.8 GM II'], '24-70', '2.8', '82',
+  lens('Sony', 'SEL2470GM2', ['027242923775'], 'Sony E', ['FE 24-70mm f/2.8 GM II', 'FE 24-70 f/2.8 GM II'], '24-70', '2.8', '82',
     [sony('SEL2470GM2') + 'spec.html', store('sony-fe-24-70mm-f2-8-gm-ii-lens')]),
   // Sigma identifies the original Nikon F version by barcode 00-85126-30055-5.
   // 302972 is the store's part key. DX on its own is only a sensor format.

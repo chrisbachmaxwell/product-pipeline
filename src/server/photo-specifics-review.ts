@@ -29,6 +29,7 @@ export async function reviewNewListing(
     categoryName: defaults?.categoryId === categoryId ? defaults.categoryName : null,
     categoryId, existing, sku: basis.identity.rawSku, variantSku: product?.variantSku ?? null,
     brand: product?.brand ?? null, mpn: product?.mpn ?? null, upc: product?.upc ?? null,
+    imageUrls: product?.imageUrls,
     title: basis.source.title ?? '', descriptionHtml: product?.descriptionHtml ?? null, draftTitle: draft.title,
   }, schema, research === 'catalog' ? readCatalogProduct : research);
   const names = Object.keys(result.aspects).sort();

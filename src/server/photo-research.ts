@@ -10,7 +10,7 @@ const hardware = [
   'Maximum Resolution', 'Max Resolution', 'Optical Zoom', 'Digital Zoom', 'Sensor Type', 'Sensor Size',
   'Media Format', 'Recording Definition', 'Storage Type', 'Format', 'Film Format', 'Focus Type',
   'Mount', 'Lens Mount', 'Focal Length', 'Maximum Aperture', 'Compatible Filter Size', 'Exterior Material',
-  'Compatible Brand', 'Compatible Model', 'Flash Modes', 'Guide Number',
+  'Compatible Brand', 'Compatible Model', 'Form Factor', 'Lens Fitting', 'Flash Modes', 'Guide Number',
   'Battery Capacity', 'Voltage', 'Chemistry', 'Dimensions', 'Item Weight', 'Item Width', 'Item Height',
   'Item Length',
 ];

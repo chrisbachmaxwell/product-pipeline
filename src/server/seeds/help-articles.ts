@@ -29,6 +29,14 @@ const articles: HelpArticle[] = [
     answer: `Open Listings and choose Stop this run in the progress banner. Wait for the stopped message. A request already sent to eBay can finish while the app checks the result. The remaining items stay unpublished by this run. A later scheduled run can still pick up eligible products. Closing the tab does not stop the queue.`,
   },
   {
+    question: 'Why did Publish All skip a camera accessory?',
+    category: 'eBay',
+    sort_order: 47,
+    answer: `Open the item in Listings. Check the category and Item specifics. ProductPipeline compares the title, brand and identifiers with supported accessories and checks the values eBay accepts. A flash transmitter belongs with triggers. A mount adapter and an extension tube need different types.
+
+If the item shows a conflicting identifier, compare the physical model label with the inventory record. Correct the source and let the catalog refresh. Check for an existing eBay listing before publishing again. A required field that remains blank needs a verified value in the draft.`,
+  },
+  {
     question: 'Can ProductPipeline research missing item specifics outside Shopify?',
     category: 'eBay',
     sort_order: 46,

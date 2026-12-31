@@ -1,3 +1,4 @@
+import { accessoryCategorySearch } from './accessory-facts.js';
 import { buildListingEditorMetadata } from './listing-editor-metadata.js';
 import { isViewfinderCategory, m645Subject } from './camera-title-facts.js';
 import { conditionFromTags, deriveCondition } from '../shared/condition-tags.js';
@@ -101,9 +102,17 @@ export function createListingDefaultsReader(dependencies: Readonly<{
           // The kit accessory can rank above the camera, or vice versa.
           // Use only a matching leaf supplied by eBay for these titles.
           const subject = m645Subject(query);
-          const top = subject ? result.categories.find(category => category.leaf
+          const accessory = accessoryCategorySearch(query);
+          let top = subject ? result.categories.find(category => category.leaf
             && (subject === 'finder' ? isViewfinderCategory(category.name) : category.id === '15230'))
+            : accessory ? result.categories.find(category => category.leaf && accessory.categories.includes(category.id))
             : result.categories[0];
+          if (!top && accessory) {
+            // A product name can rank the compatible camera or flash first.
+            // Try one focused query and still require a matching eBay leaf.
+            const fallback = await searchCategories(accessory.search);
+            top = fallback.categories.find(category => category.leaf && accessory.categories.includes(category.id));
+          }
           if (top) {
             categoryId = top.id;
             categoryName = top.name;

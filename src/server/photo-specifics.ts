@@ -1,3 +1,4 @@
+import { accessoryFacts } from './accessory-facts.js';
 import { deriveLensAspects } from './camera-aspect-derivation.js';
 import { filterCategoryAspects, type EbayCategorySchema } from './filter-category-aspects.js';
 import { cameraTitleFacts } from './camera-title-facts.js';
@@ -14,6 +15,7 @@ export type PhotoInput = Readonly<{
   title: string;
   draftTitle?: string | null;
   descriptionHtml: string | null;
+  imageUrls?: readonly string[];
   categoryId: string;
   categoryName?: string | null;
   existing: Specifics;
@@ -174,8 +176,10 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
 // A separate draft title may confirm or contradict the source, never supply
 // new product facts on its own.
 function sourceFacts(input: PhotoInput, rows: string[], schema: EbayCategorySchema | null, review: string[]): Specifics {
+  const accessory = accessoryFacts(input, rows, schema, review);
+  if (Object.keys(accessory).length) return accessory;
   const derive = (title: string, features: string[]) => input.categoryId === '3323'
-    ? lensSourceFacts(title, features, review)
+    ? lensSourceFacts(title, features, review, input)
     : cameraTitleFacts(title, input.categoryId, schema, input.brand, features, input.categoryName);
   const facts = derive(input.title, rows);
   if (input.draftTitle && input.draftTitle !== input.title) {
@@ -195,7 +199,7 @@ export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySch
   review.push(...unit.review);
   // A catalog match must not mask conflicting specifications on the unit.
   if (model?.kind === 'lens') {
-    const source = lensSourceFacts(input.title, rows, review);
+    const source = lensSourceFacts(input.title, rows, review, input);
     for (const name of ['Mount', 'Focal Length', 'Maximum Aperture', 'Focus Type']) {
       const expected = name === 'Mount' ? model.mount : model.aspects[name]?.[0];
       const actual = source[name]?.[0];
