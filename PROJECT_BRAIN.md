@@ -613,6 +613,10 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-31 required camera and lens fields
+
+Incidents #303, #305, #306, #309, #310 and #312 were six groups of skips from one Publish All run. The December 29 fallback discarded usable title facts for products outside the reviewed catalog. [Draft preparation](docs/PHOTO_SPECIFICS.md#when-publish-all-reports-missing-specifics) now combines supported title facts with structured lens specifications and checks the original Sigma 30mm edition by barcode. A read-only Shopify sample reproduced all 14 skips with simulated category rules. The revised drafts passed two consecutive local reviews. Check the next approved run against current category rules and the saved listings. No live listing writes were used for testing.
+
 ### 2026-12-30 ShipStation shipping names
 
 A read-only Shopify check showed the previous importer used the carrier name with ` (eBay)` in both the shipping title and code. The [import contract](docs/ORDER_IMPORT.md) now specifies the exact names for new orders, including the operator's UPS Ground rule. Offline fixtures cover the Shopify request. Verify the next matching live order against the requested service and automation in ShipStation. Never reimport to test a label.
@@ -969,3 +973,5 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L158 (2026-12-29, item specifics).** The editor's bounded taxonomy hints omit allowed values. Validate the full category separately. A valid retail identifier does not establish the contents or warranty of a used unit. Bind returned offer and listing IDs to the approval digest in the existing reconciliation event. During reconciliation use uncached GetItem and Inventory reads. A returned listing with incomplete or different specifics must remain unresolved, never eligible for automatic cleanup or retry on missing evidence.
 
 - **L159 (2026-12-30, ShipStation).** Validate package agreement in `selectedShippingService` before mapping to ShipStation. UPS 2nd Day Air and FedEx 2Day use the same rule but remain distinct selections. Ordinary UPS Ground maps to `3 Day Ground` by store request. Do not extend this rule to other ground or standard services. Keep `next day air` lowercase.
+
+- **L160 (2026-12-31, listing specifics).** `Required by eBay` in a draft review is a local preflight block. Reproduce with Shopify `descriptionHtml` to preserve list boundaries. Condition boilerplate can claim that zoom works on a prime lens. Use structured feature rows and verify a second review with the saved specifics. A sensor format such as Nikon DX alone cannot identify a mount.
