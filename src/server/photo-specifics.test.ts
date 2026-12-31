@@ -133,3 +133,50 @@ describe('manufacturer and unit evidence', () => {
     expect(preparePhotoSpecifics(camera, null).review.length).toBeGreaterThan(0);
   });
 });
+
+// Incident #305: an unlisted Canon cinema camera stayed blocked by
+// "Required by eBay: Type, Model." although its title states both.
+describe('required camera Model and Type outside the reviewed catalog', () => {
+  const required = (categoryId: string, typeMode: 'FREE_TEXT' | 'SELECTION_ONLY' = 'SELECTION_ONLY'): EbayCategorySchema => ({
+    available: true, categoryId,
+    aspects: [
+      { name: 'Brand', required: true, mode: 'FREE_TEXT', cardinality: 'SINGLE', values: ['Canon'] },
+      { name: 'Model', required: true, mode: 'FREE_TEXT', cardinality: 'SINGLE', values: [] },
+      { name: 'Type', required: true, mode: typeMode, cardinality: 'SINGLE',
+        values: ['Compact', 'Digital SLR', 'Mirrorless Interchangeable Lens', 'Cinema Camera', 'Camcorder'] },
+      { name: 'MPN', required: false, usage: 'RECOMMENDED', mode: 'FREE_TEXT', cardinality: 'SINGLE', values: [] },
+    ],
+  });
+
+  it.each([
+    ['0202C002', 'Canon EOS C100 Mark II Cinema Camera Body (#030) *USED*', 'EOS C100 Mark II', 'Cinema Camera', '31388'],
+    ['2215C002', 'Canon EOS C200 Cinema Camera Body - EF Mount (#013)', 'EOS C200', 'Cinema Camera', '11724'],
+    ['0202C029', 'Canon EOS C100 Mark II Cinema Camera w/ Dual Pixel AF (#389)', 'EOS C100 Mark II', 'Cinema Camera', '31388'],
+    ['9999Z001', 'Canon EOS 90D Digital SLR Camera Body (#001)', 'EOS 90D', 'Digital SLR', '31388'],
+  ])('fills Model and Type the title states for %s', (mpn, title, model, type, categoryId) => {
+    const result = preparePhotoSpecifics(gear(mpn, title, categoryId, 'Canon'), required(categoryId));
+    expect(result.review).toEqual([]);
+    expect(result.additions).toMatchObject({ Brand: ['Canon'], Model: [model], Type: [type] });
+  });
+
+  it('still blocks when the title states no model number, no single listed type or a different brand', () => {
+    for (const [title, brand] of [
+      ['Canon Pocket Digital Camera', 'Canon'],
+      ['Canon EOS C300 Camera Body', 'Canon'],
+      ['Canon EOS C300 Cinema Camera Body', 'Sony'],
+      ['Canon EOS C300 Compact Cinema Camera Body', 'Canon'],
+      ['SmallRig Camera Cage for Canon EOS C70 4K', 'SmallRig'],
+    ] as const) {
+      const result = preparePhotoSpecifics(gear('1234C002', title, '31388', brand), required('31388'));
+      expect(result.review.some(r => r.startsWith('Required by eBay:'))).toBe(true);
+    }
+  });
+
+  it('never invents a Type outside a selection-only list', () => {
+    const schema = required('11724');
+    const narrowed = { ...schema, aspects: schema.aspects.map(a => a.name === 'Type' ? { ...a, values: ['Camcorder'] } : a) };
+    const result = preparePhotoSpecifics(gear('2215C002', 'Canon EOS C200 Cinema Camera Body', '11724', 'Canon'), narrowed);
+    expect(result.review).toContain('Required by eBay: Type.');
+    expect(result.additions).not.toHaveProperty('Type');
+  });
+});

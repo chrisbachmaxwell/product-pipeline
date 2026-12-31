@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Fill required camera Model and Type from the title (incident #305)
+
+Publish All skipped four unlisted Canon cameras with `Required by eBay: Type, Model.` For products outside the reviewed model records in camera categories (31388, 15230, 11724), the shared draft review now takes `Model` from the title when the title's brand matches Shopify and the designation contains a model number. It takes `Type` only when the title states exactly one of the category's allowed values. Accessory titles, ambiguous types and selection-only mismatches still block. The next run saves a refreshed revision and publishes through the usual preflight. Regression tests are in `src/server/photo-specifics.test.ts` (L160). Checks: `npx tsc --noEmit` passed. `npx vitest run` passed except the 9 known `src/credential-admin` failures (L6/L80).
+
 ### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
 
 The [order importer](docs/ORDER_IMPORT.md) sets the Shopify shipping title and code to `2 Day Air`, `3 Day Ground` or `next day air` for matching services. The operator included ordinary UPS Ground in the three-day rule. Matching free USD shipments get a zero-priced line. Additional details retain the original service. The import tests cover carrier conflicts, exact casing, discounts, free delivery, payment and duplicate protection. No existing orders are rewritten.
