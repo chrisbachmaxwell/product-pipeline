@@ -180,6 +180,17 @@ export const PHOTO_MODELS: readonly PhotoModel[] = [
   ]),
   lens('Canon', '3044C002', ['013803306019'], 'Canon EF', ['EF 70-200mm f/2.8L IS III USM'], '70-200', '2.8', '77',
     [support('ef-70-200mm-f-2-8l-is-iii-usm'), canon('ef-70-200mm-f-2-8l-is-iii-usm')]),
+  // Canon USA identifies the original EF f/4L IS and RF f/2.8L IS by
+  // product ID. Both UPCs were checked against the exact Shopify variants.
+  // EF IS II and RF Z are separate editions with different part numbers.
+  lens('Canon', '1258B002', ['013803064568'], 'Canon EF', ['EF 70-200mm f/4L IS USM'], '70-200', '4', '67', [
+    support('ef-70-200mm-f-4l-is-usm'),
+    'https://www.canon-europe.com/lenses/ef-70-200mm-f-4l-is-usm-lens/',
+  ]),
+  lens('Canon', '3792C002', ['013803325164'], 'Canon RF', ['RF 70-200mm f/2.8L IS USM'], '70-200', '2.8', '77', [
+    support('rf70-200mm-f2-8-l-is-usm'), canon('rf70-200mm-f2-8-l-is-usm'),
+    'https://gdlp01.c-wss.com/gds/8/0300037218/02/rf70-200-f28lisusm-im2-eng.pdf',
+  ]),
   lens('Canon', '0570C002', ['013803256871'], 'Canon EF', ['EF 50mm f/1.8 STM'], '50', '1.8', '49', [
     support('ef-50mm-f-1-8-stm'),
     'https://www.bhphotovideo.com/c/product/1143786-REG/canon_0570c002_ef_50mm_f_1_8_stm.html',

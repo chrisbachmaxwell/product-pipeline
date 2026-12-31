@@ -74,6 +74,8 @@ const Listings: React.FC = () => {
   // Publish all ready items, asking first if older attempts need verification.
   type PublishAllStatus = {
     state: 'idle' | 'running' | 'finished' | 'stopped';
+    startedAtUtc: string | null;
+    stopRequested?: boolean;
     totalReady: number;
     currentSku: string | null;
     maintenanceSku?: string | null;
@@ -86,11 +88,17 @@ const Listings: React.FC = () => {
   const [publishAllError, setPublishAllError] = useState<string | null>(null);
   const [priorAttempts, setPriorAttempts] = useState<PriorAttempt[] | null>(null);
   const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [pollVersion, setPollVersion] = useState(0);
   const requestInFlight = useRef(false);
   const publishAllRunning = publishAll?.state === 'running';
+  const stopPending = publishAllRunning && (stopping || publishAll.stopRequested === true);
+  const stoppedByOperator = publishAll?.state === 'stopped' && publishAll.stopReason === 'Stopped by the operator.';
   const published = publishAll?.items.filter((item) => item.status === 'published').length ?? 0;
   const skipped = publishAll?.items.filter((item) => item.status === 'skipped').length ?? 0;
   const failed = publishAll?.items.filter((item) => item.status === 'failed').length ?? 0;
+  const liveChecks = publishAll?.items.filter(item =>
+    item.status === 'failed' && item.reason?.startsWith('Live on eBay.')).length ?? 0;
   const hasIssues = skipped + failed > 0;
   useEffect(() => {
     let cancelled = false;
@@ -109,7 +117,36 @@ const Listings: React.FC = () => {
     void poll();
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [pollVersion]);
+  // Use one cancellable poll for both controls, including a batch started
+  // in another tab. Refresh after a lost response instead of retrying.
+  const postPublishAll = async (body: { verifyPrevious?: PriorAttempt[]; stopRun?: never }
+    | { stopRun: string; verifyPrevious: [] }) => {
+    try {
+      const next = await apiClient.post<PublishAllStatus>('/listing-publish-all', body);
+      setPublishAll(next);
+    } finally {
+      setPollVersion((previous) => previous + 1);
+    }
+  };
+  const stopPublishAll = async () => {
+    if (requestInFlight.current || publishAll?.state !== 'running'
+      || publishAll.stopRequested !== false || !publishAll.startedAtUtc) return;
+    requestInFlight.current = true;
+    setStopping(true);
+    setPublishAllError(null);
+    try {
+      // Older servers reject an empty approval list before starting any run.
+      await postPublishAll({ stopRun: publishAll.startedAtUtc, verifyPrevious: [] });
+    } catch (error) {
+      setPublishAllError(error instanceof Error
+        ? error.message.replace(/\s*\([A-Z_]+\)\s*$/, '')
+        : 'Could not confirm the stop request. Check the current progress.');
+    } finally {
+      requestInFlight.current = false;
+      setStopping(false);
+    }
+  };
   const startPublishAll = async (approved?: PriorAttempt[]) => {
     if (requestInFlight.current || publishAllRunning) return;
     requestInFlight.current = true;
@@ -130,18 +167,7 @@ const Listings: React.FC = () => {
       }
       // On failure, require a fresh review before another publish request.
       setPriorAttempts(null);
-      const next = await apiClient.post<PublishAllStatus>('/listing-publish-all',
-        approved ? { verifyPrevious: approved } : {});
-      setPublishAll(next);
-      const tick = async () => {
-        try {
-          const polled = await apiClient.get<PublishAllStatus>('/listing-publish-all');
-          setPublishAll(polled);
-          if (polled.state === 'running') setTimeout(() => { void tick(); }, 5000);
-          else void listings.refetch();
-        } catch { setTimeout(() => { void tick(); }, 15000); }
-      };
-      setTimeout(() => { void tick(); }, 5000);
+      await postPublishAll(approved ? { verifyPrevious: approved } : {});
     } catch (error) {
       setPublishAllError(error instanceof Error
         ? error.message.replace(/\s*\([A-Z_]+\)\s*$/, '')
@@ -168,7 +194,7 @@ const Listings: React.FC = () => {
     <Page
       title="Listings"
       primaryAction={{
-        content: publishAllRunning ? 'In progress…' : 'Publish all ready',
+        content: stopPending ? 'Stopping…' : publishAllRunning ? 'In progress…' : 'Publish all ready',
         loading: publishAllRunning || starting,
         disabled: publishAllRunning || starting || priorAttempts !== null,
         onAction: () => { void startPublishAll(); },
@@ -215,30 +241,41 @@ const Listings: React.FC = () => {
         )}
         {publishAll && publishAll.state !== 'idle' && (
           <Banner
-            tone={publishAll.state === 'stopped' ? 'critical'
+            tone={stoppedByOperator ? (hasIssues ? 'warning' : 'info') : publishAll.state === 'stopped' ? 'critical'
               : publishAll.state === 'running' ? 'info' : hasIssues ? 'warning' : publishAll.totalReady === 0 ? 'info' : 'success'}
-            title={publishAll.state === 'running'
+            title={stopPending ? 'Stopping this publish run' : publishAll.state === 'running'
               ? publishProgressTitle(publishAll)
               : publishAll.state === 'stopped'
-                ? 'Publish-all stopped'
+                ? `Publish run stopped — ${published} published`
                 : publishAll.totalReady === 0 ? 'No items were ready to publish'
                 : `Publish-all finished — ${published} published`
-                  + (hasIssues ? `, ${skipped} skipped, ${failed} failed` : '')}
+                  + (liveChecks ? `, ${liveChecks} live to verify` : '')
+                  + (skipped ? `, ${skipped} skipped` : '')
+                  + (failed > liveChecks ? `, ${failed - liveChecks} failed` : '')}
           >
             <BlockStack gap="100">
-              {publishAllRunning && publishAll.currentStep && (
+              {stopPending && (
+                <Text as="p">Any eBay request already in progress can finish. Published items will stay live.</Text>
+              )}
+              {publishAllRunning && !stopPending && publishAll.currentStep && (
                 <Text as="p" fontWeight="semibold">
                   {publishAll.currentStep}
                   {publishAll.stepStartedAtUtc
                     ? ` — ${formatElapsed(publishAll.stepStartedAtUtc)}` : ''}
                 </Text>
               )}
+              {publishAllRunning && publishAll.startedAtUtc && publishAll.stopRequested === false && !stopping && (
+                <InlineStack>
+                  <Button onClick={() => { void stopPublishAll(); }}>Stop this run</Button>
+                </InlineStack>
+              )}
               {publishAll.stopReason && <Text as="p">{publishAll.stopReason}</Text>}
               {publishAll.items.slice(-8).map((item) => (
                 <Text as="p" variant="bodySm" key={item.sku}>
                   {item.status === 'published'
                     ? `✓ ${item.sku} — live as ${item.listingId}`
-                    : `${item.status === 'failed' ? '✗' : '⏭'} ${item.sku} — ${item.reason ?? item.status}`}
+                    : item.reason?.startsWith('Live on eBay.') ? `ⓘ ${item.sku} — ${item.reason}`
+                      : `${item.status === 'failed' ? '✗' : '⏭'} ${item.sku} — ${item.reason ?? item.status}`}
                 </Text>
               ))}
             </BlockStack>

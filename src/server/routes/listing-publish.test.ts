@@ -200,6 +200,23 @@ describe('listing publish route', () => {
     expect(h.calls).toHaveLength(2);
   });
 
+  it('reports the affected read without leaking arbitrary labels or treating a live mismatch as residue', async () => {
+    const h = harness({
+      kind: 'shopify_session', preflightJson: { status: 'preview', manifestDigest: MANIFEST },
+      dispatchJson: { status: 'dispatched-unresolved', listingId: '147000000001', specificsStatus: 'mismatch',
+        unresolvedCode: 'CREATE_SPECIFICS_MISMATCH', specificsDifferences: [
+          { field: 'Model', source: 'listing', reason: 'catalog' },
+          { field: 'private custom text', source: 'inventory', reason: 'missing' },
+        ] },
+    });
+    const response = await post(h.app, '/api/listing-publish', validBody);
+    expect(response.status).toBe(409);
+    expect(response.body.error).toContain('Live on eBay. Check item specifics');
+    expect(response.body.error).toContain('Model catalog differs on listing');
+    expect(response.body.error).not.toContain('private custom text');
+    expect(h.calls).toHaveLength(2);
+  });
+
   it.each(['dispatched-and-reconciled', 'created-and-reconciled'])(
     'publishes when the ceremony verifies %s', async (status) => {
     const h = harness({

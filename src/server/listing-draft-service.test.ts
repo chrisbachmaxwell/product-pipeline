@@ -130,6 +130,51 @@ function databasePath(): string {
 }
 
 describe('local listing draft service', () => {
+  it.each(['shopify-user:1', 'publish-all'])('freezes catalog additions before approval for %s', async actor => {
+    const sku = 'XR8-B-U123';
+    const current: ListingWorkspaceDto = {
+      ...workspace({ listed: false, title: 'Example XR8 Digital Camera (#123) *USED*', sku }),
+      shopifyContent: { variantSku: sku, brand: 'Example', mpn: 'XR8-B', upc: null, imageUrls: [], descriptionHtml: null },
+      listingDefaults: { categoryId: '31388', categoryName: 'Digital Cameras', conditionId: '3000',
+        conditionDescription: 'Excellent', fulfillmentPolicyId: '123', returnPolicyId: '456',
+        paymentPolicyId: '789', merchantLocationKey: 'main' },
+    };
+    const readSchema = async () => ({
+      available: true, categoryId: '31388', aspects: ['Type', 'Model', 'Battery Type'].map(name => ({
+        name, required: true, mode: 'FREE_TEXT' as const, values: [], cardinality: 'SINGLE' as const,
+      })),
+    });
+    const db = databasePath();
+    let reads = 0;
+    const service = createListingDraftService({ readSchema, readWorkspace: async () => current,
+      databasePath: () => db, writerInstanceReady: () => true,
+      research: async () => {
+        reads++;
+        return { epid: '456789', categoryId: '31388', brand: 'Example', title: 'Example XR8 Camera',
+          gtins: [], mpns: ['XR8-B'], aspects: { Model: ['XR8'], Type: ['Compact'], 'Battery Type': ['Lithium-Ion'] } };
+      },
+    });
+    const dto = await service.get(current.catalog.id, true);
+    expect(dto.specificsReview?.review).toEqual([]);
+    expect(dto.specificsReview?.notes.join(' ')).toContain('456789');
+    const saved = await service.save(parseSaveListingDraftRequest(body({
+      sourceDigest: dto.base.sourceDigest, ebayDigest: dto.base.ebayDigest,
+    }, null)), actor);
+    expect(saved.specificsReview).toMatchObject({ review: [], changed: false });
+    expect(reads).toBe(2);
+    const store = openListingControlStoreReadOnly({ databasePath: db, expectedScope: LISTING_DRAFT_SCOPE });
+    try {
+      const revision = store.getLatestRevision(dto.identity.shopifyVariantGid)!;
+      expect(JSON.parse(revision.fields.find(f => f.field === 'item_specifics')!.proposedValue!)).toEqual({
+        Model: ['XR8'], Type: ['Compact'], 'Battery Type': ['Lithium-Ion'],
+      });
+      expect(await reviewCreateSpecifics(deriveListingDraftBasis(current), revision, readSchema))
+        .toMatchObject({ changed: false, review: [] });
+      await service.get(current.catalog.id, true);
+      expect(reads).toBe(2);
+    } finally { store.close(); }
+  });
+
   it.each([
     ['publish-all', '3323', 'Sigma', 'Sigma ART 135mm DG Lens for Nikon F', {
       Mount: ['Nikon F'], Type: ['Telephoto'], 'Focus Type': ['Auto'], 'Maximum Aperture': ['f/1.8'],

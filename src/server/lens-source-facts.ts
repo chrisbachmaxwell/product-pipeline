@@ -31,8 +31,8 @@ const normalize = (s: string) => s.replace(/[–—‑−]|&(?:ndash|mdash|#8211
 // Read a tightly scoped specification list. The store's Condition template
 // can say "Zoom works correctly" even for a prime. Ignore that text, box
 // contents, recommendations, compatibility notes and marketing paragraphs.
-function featureRows(rows: readonly string[]) {
-  const start = rows.findIndex(row => /^(?:key features|specifications):?$/i.test(row));
+export function featureRows(rows: readonly string[], heading = /^(?:key features|specifications):?$/i) {
+  const start = rows.findIndex(row => heading.test(row));
   if (start < 0) return [];
   const features: string[] = [];
   for (const row of rows.slice(start + 1, start + 41)) {

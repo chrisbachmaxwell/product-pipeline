@@ -35,6 +35,30 @@ function createCheck(argv: readonly string[]): boolean {
     && (argv.includes('--action=create') || (argv.includes('--action') && argv[argv.indexOf('--action') + 1] === 'create'));
 }
 
+/** An unattended check may only observe an existing create. The CLI must
+ * receive the selected job, attempt and saved revision, never a fixed target
+ * in a stale argv template or an operator's absence approval. */
+export function createObservationTemplate(argv: readonly string[] | null): readonly string[] | null {
+  if (!argv || !createCheck(argv)) return null;
+  const probe = argv.filter((arg) => arg !== '--accept-absent');
+  const exact = (flag: string, value: string) => {
+    const options = probe.filter((arg) => arg === flag || arg.startsWith(flag + '='));
+    return options.length === 1 && (options[0] === flag + '=' + value
+      || (options[0] === flag && probe[probe.indexOf(flag) + 1] === value));
+  };
+  return exact('--action', 'create') && exact('--sku', '{sku}') && exact('--catalog-id', '{catalogId}')
+    && exact('--revision-digest', '{revisionDigest}') && exact('--job-id', '{jobId}')
+    && exact('--attempt-id', '{attemptId}') && !probe.some((arg) => arg.startsWith('--accept-absent'))
+    ? probe : null;
+}
+
+export function matchesCreateCheck(
+  json: Record<string, unknown> | null, jobId: string, attemptId: string,
+): json is Record<string, unknown> & { command: 'reconcile' } {
+  return json?.command === 'reconcile' && json.action === 'create'
+    && json.jobId === jobId && json.attemptId === attemptId && json.externalWritesPerformed === 0;
+}
+
 /** Only a closed attempt permits preparing another revision. Never run cleanup here. */
 export async function priorCreateBlocker(input: Target & Readonly<{
   dispatchArgv: readonly string[];
@@ -61,8 +85,7 @@ export async function priorCreateBlocker(input: Target & Readonly<{
     let firstRun: string | undefined;
     for (let pass = 0; pass < 2; pass += 1) {
       const { json } = await input.runStep(pass === 0 ? probe : [...probe, '--accept-absent']);
-      if (json?.command !== 'reconcile' || json.action !== 'create'
-        || json.jobId !== jobId || json.attemptId !== attemptId || json.externalWritesPerformed !== 0) {
+      if (!matchesCreateCheck(json, jobId, attemptId)) {
         if (json?.status === 'denied' && json.code === 'CREATE_INTENT_NOT_FOUND') {
           return 'This draft no longer matches the original publish attempt. Check its revision and description template.';
         }

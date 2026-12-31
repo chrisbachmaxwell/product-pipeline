@@ -81,6 +81,10 @@ workspace row.
 
 ## Create ceremony (per action)
 
+**Stop this run** in the Listings progress banner requires an authenticated store session and a matching batch start time. The existing exact Publish All POST accepts a stop request with only `stopRun` and an empty `verifyPrevious` array. An older server rejects this body. The runner wakes from a pause and blocks the next dispatch. A request already sent can finish, including receipt verification. The existing schedule remains armed as configured. Stopping does not withdraw published offers.
+
+Armed Publish All schedules also check up to ten aging active attempts after startup and during regular maintenance. Each candidate must have a unique active listing, an in-stock active Shopify variant and exact offer, inventory, SKU, job and revision bindings. Startup yields between checks. This path only invokes `reconcile --action create` without `--accept-absent`. It cannot start a batch, clean up, or publish. The lifecycle command still verifies approval, template, receipt and all fresh evidence. A mismatch or unavailable read leaves the job open. A verified active listing with a changed description reports `CREATE_DESCRIPTION_MISMATCH`.
+
 See [verified item specifics](PHOTO_SPECIFICS.md) for category, identity and saved-value checks. Both create preflight and dispatch use the approved draft. A `CREATE_SPECIFICS_REVIEW` result requires review before any create. A later `CREATE_SPECIFICS_MISMATCH` or `CREATE_SPECIFICS_UNVERIFIED` can refer to an already live listing. Verify it in Seller Hub and reconcile the original attempt without another create.
 
 1. **Preflight** — derive and review the exact manifest:

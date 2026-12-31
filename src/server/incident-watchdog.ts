@@ -62,10 +62,13 @@ export type Incident = {
 
 type SnapshotRow = {
   shopify: { sku: string; title: string; available: number | null; productStatus: string } | null;
-  ebay: { listingId: string | null } | null;
+  ebay: {
+    listingId: string | null; sku?: string; activeMatchCount?: number;
+    restockOffer?: unknown;
+  } | null;
   /** Catalog classification; the sell-out sweep scans only 'active' rows. */
   lifecycleStatus?: string;
-  audit?: { attentionReasons: readonly string[] };
+  audit?: { attentionReasons: readonly string[]; verified?: boolean };
 };
 
 /**
@@ -103,6 +106,35 @@ export type WatchdogDependencies = Readonly<{
   getProviderRejections?: () => unknown;
 }>;
 
+// These are verification failures, not evidence of a failed create. Keep
+// provider-specific details out of both the warning and issue diagnostics.
+function verificationSummary(reason: string): string | null {
+  if (reason.startsWith('Live on eBay. Check item specifics')) return 'Live on eBay. Check item specifics';
+  if (reason.startsWith('Live on eBay. Check the description')) return 'Live on eBay. Check the description';
+  if (reason.startsWith('Live on eBay. ')) return 'Live on eBay. Check the listing';
+  // Preserve the existing issue fingerprint (first 80 characters).
+  if (reason.startsWith('eBay may have published this item.')) {
+    return 'eBay may have published this item. Check the listing and item specifics in Seller Hub';
+  }
+  return null;
+}
+
+type CreateCheckCode = IncidentLedgerSignals['unresolvedCreates'][number]['latestCode'];
+
+function liveVerificationAction(code: CreateCheckCode): string {
+  switch (code) {
+    case 'CREATE_SPECIFICS_MISMATCH': return 'Item specifics differ from the approved draft. Check Seller Hub.';
+    case 'CREATE_DESCRIPTION_MISMATCH': return 'The description differs from the approved draft. Check Seller Hub.';
+    case 'CREATE_SPECIFICS_UNVERIFIED': return 'Verify item specifics in Seller Hub.';
+    case 'CREATE_OFFER_UNPUBLISHED': return 'The last check found an unpublished offer. Verify the listing in Seller Hub.';
+    default: return 'Verify the listing in Seller Hub.';
+  }
+}
+
+function liveVerificationTitle(sku: string, code: CreateCheckCode): string {
+  return `${sku} is live on eBay. ${liveVerificationAction(code)}`;
+}
+
 /**
  * Publish-All items the run could not publish, grouped by root cause so one
  * defect hitting ten SKUs is ONE incident (and one fix PR), not ten. The
@@ -120,7 +152,8 @@ export function publishBlockCandidates(
   for (const item of items) {
     if (item.status !== 'failed' && item.status !== 'skipped') continue;
     const reason = (item.reason ?? item.status).slice(0, 400);
-    const code = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.exec(reason)?.[0];
+    const verification = verificationSummary(reason);
+    const code = verification?.slice(0, 80) ?? /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.exec(reason)?.[0];
     const reasonClass = code ?? reason
       .split(item.sku).join('<sku>')
       .replace(/eBay requires .*? for this category/, 'eBay requires <aspects> for this category')
@@ -129,18 +162,25 @@ export function publishBlockCandidates(
       .trim()
       .slice(0, 80);
     const group = groups.get(reasonClass) ?? [];
-    group.push({ sku: item.sku, reason });
+    group.push({ sku: item.sku, reason: verification ?? reason });
     groups.set(reasonClass, group);
   }
   return [...groups.entries()].map(([reasonClass, group]) => {
     const operatorOnly = group.every((entry) => OPERATOR_DATA_SKIP_REASONS.includes(entry.reason));
+    const subject = group.length === 1 ? group[0]!.sku : `${group.length} items`;
+    const verification = verificationSummary(reasonClass);
+    const check = verification?.startsWith('Live on eBay.') ? verification : 'Verify the listing';
     return {
       id: `PUBLISH_ITEM_BLOCKED:${reasonClass}`,
       severity: 'warning' as const,
       code: 'PUBLISH_ITEM_BLOCKED' as const,
       sku: group[0]!.sku,
-      title: `Publish All could not publish ${group.length === 1 ? group[0]!.sku : `${group.length} items`}: ${reasonClass}`,
-      detail: (operatorOnly
+      title: verification
+        ? `${subject} — ${check} in Seller Hub. Do not publish again.`
+        : `Publish All could not publish ${subject}: ${reasonClass}`,
+      detail: (verification
+        ? 'Check the original listing in Seller Hub. Do not publish again or clear the offer.\n'
+        : operatorOnly
         ? 'The last Publish All run skipped these items because of store data only you can change. '
           + 'Fix it in Shopify and the next run publishes them.\n'
         : 'The last Publish All run skipped or failed these items for the same cause. '
@@ -269,16 +309,23 @@ export function evaluateIncidentCandidates(input: {
     // itself requires a capture row that no longer exists).
     // A fresh sold_out classification proves an inactive eBay listing whose
     // offer is retained for restock. Keep warning on any other matching row.
-    const needsReview = snapshot.rows.some((row) => row.shopify?.sku === create.sku
-      && !(freshCatalog && row.lifecycleStatus === 'sold_out'));
+    const matches = snapshot.rows.filter((row) => row.shopify?.sku === create.sku);
+    const needsReview = matches.some((row) => !(freshCatalog && row.lifecycleStatus === 'sold_out'));
     if (needsReview && Number.isFinite(ageMs) && ageMs > UNRESOLVED_CREATE_AGE_MS) {
+      const row = matches.length === 1 ? matches[0] : undefined;
+      const live = freshCatalog && row?.lifecycleStatus === 'active'
+        && row.audit?.verified === true && row.audit.attentionReasons.length === 0
+        && row.ebay?.sku === create.sku && row.ebay.activeMatchCount === 1
+        && !row.ebay.restockOffer && /^[0-9]{1,19}$/u.test(row.ebay.listingId ?? '');
       candidates.push({
         id: `UNRESOLVED_CREATE_AGING:${create.sku}`,
         severity: 'warning',
         code: 'UNRESOLVED_CREATE_AGING',
         sku: create.sku,
-        title: `A publish for ${create.sku} has been unresolved for over an hour`,
-        detail: 'The create dispatched but never verified. Leftover eBay data may be '
+        title: live ? liveVerificationTitle(create.sku, create.latestCode)
+          : `A publish for ${create.sku} has been unresolved for over an hour`,
+        detail: live ? `${liveVerificationAction(create.latestCode)} Do not publish again or clear the offer.`
+          : 'The create dispatched but never verified. Leftover eBay data may be '
           + 'blocking the item. Scheduled runs check for leftover data. Use Publish all ready to review eligible attempts.',
       });
     }
@@ -653,7 +700,7 @@ export async function runWatchdogOnce(dependencies: WatchdogDependencies = {}): 
     snapshot, signals, nowMs, providerRejections: dependencies.getProviderRejections?.(),
   });
   const publishRun = (dependencies.getPublishStatus ?? getPublishAllStatus)();
-  if (publishRun.state === 'stopped') {
+  if (publishRun.state === 'stopped' && publishRun.stopReason !== 'Stopped by the operator.') {
     candidates.push({
       id: 'PUBLISH_RUN_STOPPED',
       severity: 'warning',
@@ -758,8 +805,34 @@ export async function runWatchdogOnce(dependencies: WatchdogDependencies = {}): 
     incident.notifiedAtUtc = nowUtc;
   }
 
-  currentIncidents = active.slice(0, MAX_INCIDENTS);
-  saveState(stateFile, { incidents: currentIncidents, pendingSince: nextPending });
+  const tracked = active.slice(0, MAX_INCIDENTS);
+  saveState(stateFile, { incidents: tracked, pendingSince: nextPending });
+  // Only collapse duplicate warnings in the signed-in banner. Keep the full
+  // incident for escalation and issue deduplication. Partial groups retain
+  // every SKU without its own warning, even beyond the eight-line sample.
+  const covered = new Map(tracked.filter((incident) =>
+    incident.code === 'UNRESOLVED_CREATE_AGING').map((incident) => [incident.sku, incident.title]));
+  currentIncidents = tracked;
+  if (covered.size && tracked.some((incident) => incident.code === 'PUBLISH_ITEM_BLOCKED')) {
+    const remaining = publishRun.items.filter((item) => {
+      const summary = verificationSummary(item.reason ?? '');
+      if (!summary || !covered.has(item.sku)) return true;
+      // An older generic warning cannot replace a specific mismatch.
+      if (summary === 'Live on eBay. Check item specifics') {
+        return covered.get(item.sku) !== liveVerificationTitle(item.sku, 'CREATE_SPECIFICS_MISMATCH');
+      }
+      if (summary === 'Live on eBay. Check the description') {
+        return covered.get(item.sku) !== liveVerificationTitle(item.sku, 'CREATE_DESCRIPTION_MISMATCH');
+      }
+      return false;
+    });
+    const visible = new Map(publishBlockCandidates(remaining).map((block) => [block.id, block]));
+    currentIncidents = tracked.flatMap((incident) => {
+      if (incident.code !== 'PUBLISH_ITEM_BLOCKED') return [incident];
+      const block = visible.get(incident.id);
+      return block ? [{ ...incident, ...block }] : [];
+    });
+  }
 }
 
 export function initIncidentWatchdog(dependencies: WatchdogDependencies = {}): NodeJS.Timeout {

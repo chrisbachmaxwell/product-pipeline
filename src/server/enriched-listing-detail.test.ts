@@ -147,6 +147,23 @@ function legacyRequest(): EnrichedListingDetailRequest {
 }
 
 describe('enriched eBay listing detail reader', () => {
+  it('preserves catalog provenance and keeps every value on a conflicting seller field', async () => {
+    const xml = getItemXml().replace('</ItemSpecifics>', [
+      '<NameValueList><Name>Type</Name><Value>Zoom</Value><Source>ItemSpecific</Source></NameValueList>',
+      '<NameValueList><Name>Type</Name><Value>Other</Value><Source>Product</Source></NameValueList>',
+      '</ItemSpecifics>',
+    ].join(''));
+    const reader = createEnrichedListingDetailReader({
+      fetchImpl: vi.fn().mockResolvedValueOnce(xmlResponse(getUserXml())).mockResolvedValueOnce(xmlResponse(xml)),
+      now: () => observedAt,
+    });
+    const { actual } = await reader(legacyRequest());
+    expect(actual.catalogAspectNames).toEqual(['Type']);
+    expect(actual.aspects.Type).toEqual(['Zoom', 'Other']);
+    expect(actual.aspects.MPN).toBeUndefined();
+    expect(actual.identifiers.mpn).toBe('3570');
+  });
+
   it('captures minimized legacy Trading actuals with exact read-only calls and redaction', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {

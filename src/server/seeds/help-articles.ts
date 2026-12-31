@@ -23,6 +23,20 @@ interface HelpArticle {
 
 const articles: HelpArticle[] = [
   {
+    question: 'How do I stop Publish All without removing live eBay listings?',
+    category: 'eBay',
+    sort_order: 45,
+    answer: `Open Listings and choose Stop this run in the progress banner. Wait for the stopped message. A request already sent to eBay can finish while the app checks the result. The remaining items stay unpublished by this run. A later scheduled run can still pick up eligible products. Closing the tab does not stop the queue.`,
+  },
+  {
+    question: 'Can ProductPipeline research missing item specifics outside Shopify?',
+    category: 'eBay',
+    sort_order: 46,
+    answer: `Yes. Open the draft in Listings and check Item specifics. The app checks reviewed manufacturer data and can search the eBay product catalog by barcode or manufacturer part. When the category, manufacturer and exact version agree, it fills supported missing hardware fields. A draft note identifies catalog additions. Publish all ready uses the same lookup. Your saved fields take priority.
+
+If a required detail remains missing, verify the product and enter the value in the draft. Confirm the condition and contents of the used item separately. If a listing shows Live on eBay with a warning, compare the indicated fields or description with Seller Hub. Do not publish it again or clear its offer.`,
+  },
+  {
     question: 'Why did Publish All skip a camera or lens with a Required by eBay warning?',
     category: 'eBay',
     sort_order: 43,

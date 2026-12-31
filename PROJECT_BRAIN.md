@@ -613,6 +613,12 @@ Every agent starts with the Section 12 protocol (read `AGENTS.md`, Sections 1–
 
 ## 16. State of the System
 
+### 2026-12-31 draft research, live verification and batch stop
+
+Nine products in incident #316 were publicly listed after Publish All warned that it could not confirm them. The original incident text carried no differing fields. An exact Brand or MPN in the same response's identifier fields now counts when that specific is absent. Do not assume that every catalog match has this cause. Rechecks require the original evidence and both fresh detail reads. The warning now distinguishes active listings with open checks and identifies verified discrepancies. [Lifecycle guide](docs/LISTING_LIFECYCLE_DISPATCH.md).
+
+The operator stopped the later 17-item batch by requesting a restart. **Stop this run** now cancels remaining items at a safe boundary. It leaves the schedule unchanged. [Draft research](docs/PHOTO_SPECIFICS.md) adds eBay Catalog hardware facts and explicit Canon and Mamiya records. Authoritative company references and exact product matching take priority over any catalog suggestions. Outstanding operator evidence includes a production Catalog response and a fresh result for each eligible open job. Do not mark them resolved based on a public listing alone.
+
 ### 2026-12-31 required camera and lens fields
 
 Incidents #303, #305, #306, #309, #310 and #312 were six groups of skips from one Publish All run. The December 29 fallback discarded usable title facts for products outside the reviewed catalog. [Draft preparation](docs/PHOTO_SPECIFICS.md#when-publish-all-reports-missing-specifics) now combines supported title facts with structured lens specifications and checks the original Sigma 30mm edition by barcode. A read-only Shopify sample reproduced all 14 skips with simulated category rules. The revised drafts passed two consecutive local reviews. Check the next approved run against current category rules and the saved listings. No live listing writes were used for testing.
@@ -975,3 +981,7 @@ Audit question: what does Marketplace Connect do that the board did not yet cove
 - **L159 (2026-12-30, ShipStation).** Validate package agreement in `selectedShippingService` before mapping to ShipStation. UPS 2nd Day Air and FedEx 2Day use the same rule but remain distinct selections. Ordinary UPS Ground maps to `3 Day Ground` by store request. Do not extend this rule to other ground or standard services. Keep `next day air` lowercase.
 
 - **L160 (2026-12-31, listing specifics).** `Required by eBay` in a draft review is a local preflight block. Reproduce with Shopify `descriptionHtml` to preserve list boundaries. Condition boilerplate can claim that zoom works on a prime lens. Use structured feature rows and verify a second review with the saved specifics. A sensor format such as Nikon DX alone cannot identify a mount.
+
+- **L161 (2026-12-31, incident #316).** After eBay accepts a listing, compare GetItem and Inventory independently. Bind the identifiers used for Brand and MPN in the observation digest. A returned listing ID prevents absence and cleanup. A catalog-sourced conflict or a different description stays open. The watchdog groups only duplicate verification warnings and reads allowlisted reasons tied to the original target, scope, manifest and dispatch window.
+- **L162 (2026-12-31, operator stop).** A running batch lives on the server. The signed-in stop request names the exact start time and carries an empty verification array so older servers reject it. Wake pauses and stop before another dispatch. Keep the lock through the current request and its readback.
+- **L163 (2026-12-31, product research).** Search the US Catalog by checked barcode or the part before the used-unit suffix and verify the full product by ePID. Require corroborating brand, model, edition and category. Keep model hardware separate from retail-box contents and unit condition. Only draft preparation gets a research reader. Validate the saved revision during dispatch without repeating product research.

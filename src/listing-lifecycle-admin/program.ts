@@ -544,6 +544,7 @@ async function runLifecycleReconciliation(input: {
   const unresolvedCode = resolvable ? null
     : outcome.specificsStatus === 'mismatch' ? 'CREATE_SPECIFICS_MISMATCH'
     : outcome.specificsStatus === 'unverified' ? 'CREATE_SPECIFICS_UNVERIFIED'
+    : outcome.descriptionMismatch ? 'CREATE_DESCRIPTION_MISMATCH'
     : unresolvedExceptionCode(input.responsibility, outcome.kind);
   const exceptions = unresolvedCode === null ? [] : [{
     exceptionId: `listing-lifecycle-exception:${input.uuid()}`,
@@ -1275,6 +1276,8 @@ export function buildListingLifecycleAdminProgram(
               : {}),
             effect: reconciliation.effect,
             specificsStatus: reconciliation.outcome.specificsStatus ?? 'unverified',
+            ...(reconciliation.outcome.specificsDifferences?.length
+              ? { specificsDifferences: reconciliation.outcome.specificsDifferences } : {}),
             resolution: reconciliation.resolution,
             unresolvedCode: reconciliation.unresolvedCode,
             reconciliationRunId: reconciliation.runId,
@@ -1621,6 +1624,8 @@ export function buildListingLifecycleAdminProgram(
             attemptId: options.attemptId,
             effect: reconciliation.effect,
             ...(options.action === 'create' ? { specificsStatus: reconciliation.outcome.specificsStatus ?? 'unverified' } : {}),
+            ...(options.action === 'create' && reconciliation.outcome.specificsDifferences?.length
+              ? { specificsDifferences: reconciliation.outcome.specificsDifferences } : {}),
             resolution: reconciliation.resolution,
             unresolvedCode: reconciliation.unresolvedCode,
             offerId: reconciliation.outcome.observedOfferId,

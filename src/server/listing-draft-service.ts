@@ -1,4 +1,4 @@
-import { reviewNewListing, type SchemaReader, type SpecificsSummary } from './photo-specifics-review.js';
+import { reviewNewListing, type DraftResearch, type SchemaReader, type SpecificsSummary } from './photo-specifics-review.js';
 import { randomUUID } from 'node:crypto';
 import { isAllowlistedListingHtml, sanitizeListingHtml } from '../shared/listing-html.js';
 import { deriveCameraAspects, deriveLensAspects } from './camera-aspect-derivation.js';
@@ -721,15 +721,16 @@ export async function reviewCreateSpecifics(basis: ListingDraftBasis, revision: 
   return (await reviewRevision(basis, revision, readSchema))?.summary;
 }
 
-function reviewRevision(basis: ListingDraftBasis, revision: ListingRevision | null, readSchema?: SchemaReader) {
+function reviewRevision(basis: ListingDraftBasis, revision: ListingRevision | null, readSchema?: SchemaReader, research?: DraftResearch) {
   return reviewNewListing(basis, {
     title: currentDraft(revision, 'title'), category: currentDraft(revision, 'category'),
     item_specifics: currentDraft(revision, 'item_specifics'),
-  }, revision?.fields.find(f => f.field === 'item_specifics')?.proposedValue ?? null, readSchema);
+  }, revision?.fields.find(f => f.field === 'item_specifics')?.proposedValue ?? null, readSchema, research);
 }
 
 export type ListingDraftServiceDependencies = Readonly<{
   readSchema?: SchemaReader;
+  research?: DraftResearch;
   readWorkspace?: (catalogId: string) => Promise<ListingWorkspaceDto>;
   databasePath?: () => string | undefined;
   openReadOnly?: typeof openListingControlStoreReadOnly;
@@ -755,6 +756,10 @@ function translate(error: unknown): never {
 
 export function createListingDraftService(dependencies: ListingDraftServiceDependencies = {}) {
   const readWorkspace = dependencies.readWorkspace ?? readListingWorkspace;
+  // A custom workspace/schema (including offline fixtures) opts into its own
+  // research reader explicitly. Preflight and dispatch never receive one.
+  const research = dependencies.research ?? (dependencies.readWorkspace || dependencies.readSchema
+    ? undefined : 'catalog');
   const databasePath = dependencies.databasePath ?? (() => process.env.LISTING_CONTROL_DATABASE_PATH);
   const openReadOnly = dependencies.openReadOnly ?? openListingControlStoreReadOnly;
   const openWritable = dependencies.openWritable ?? openListingControlStore;
@@ -784,7 +789,7 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
         let revision: ListingRevision | null;
         try { revision = store.getLatestRevision(basis.identity.shopifyVariantGid); }
         finally { store.close(); }
-        const prepared = await reviewRevision(basis, revision, dependencies.readSchema);
+        const prepared = await reviewRevision(basis, revision, dependencies.readSchema, research);
         return dto(basis, revision, saveAuthorized && writerInstanceReady(), prepared);
       } catch (error) { return translate(error); }
     },
@@ -801,7 +806,7 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
         const prepared = await reviewNewListing(basis, {
           title: request.draft.title, category: request.draft.category,
           item_specifics: request.draft.itemSpecifics,
-        }, request.draft.itemSpecifics, dependencies.readSchema);
+        }, request.draft.itemSpecifics, dependencies.readSchema, research);
         const store = openWritable({ databasePath: path(), expectedScope: LISTING_DRAFT_SCOPE });
         try {
           const previous = store.getLatestRevision(basis.identity.shopifyVariantGid);

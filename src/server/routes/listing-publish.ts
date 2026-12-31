@@ -1,4 +1,4 @@
-import { needsSpecificsCheck, SPECIFICS_UNCONFIRMED } from '../publish-specifics.js';
+import { needsSpecificsCheck, publishVerificationNote, SPECIFICS_UNCONFIRMED } from '../publish-specifics.js';
 import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { openListingControlStoreReadOnly } from '../../listing-control-store/index.js';
@@ -358,7 +358,7 @@ export function createListingPublishRouter(dependencies: Readonly<{
         if (needsSpecificsCheck(dispatched.json) || (listingId !== null
           && (!reconciled || !/^\d{1,19}$/.test(listingId) || dispatched.json.specificsStatus !== 'verified'))) {
           void refreshCatalog().catch(() => undefined);
-          res.status(409).json({ error: SPECIFICS_UNCONFIRMED, code: 'PUBLISH_SPECIFICS_UNCONFIRMED' });
+          res.status(409).json({ error: publishVerificationNote(dispatched.json) ?? SPECIFICS_UNCONFIRMED, code: 'PUBLISH_SPECIFICS_UNCONFIRMED' });
           return;
         }
         if (!reconciled || listingId === null) {

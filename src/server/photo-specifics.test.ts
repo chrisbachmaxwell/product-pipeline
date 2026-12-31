@@ -98,6 +98,28 @@ describe('manufacturer and unit evidence', () => {
     expect(result.aspects).toMatchObject({ Mount: [mount], 'Compatible Filter Size': [filter] });
   });
 
+  it.each([
+    {
+      sku: '3792C002-U937', upc: '013803325164', title: 'Canon RF 70-200mm f/2.8L IS USM Lens (#937) *USED*',
+      model: 'RF 70-200mm f/2.8L IS USM', mount: 'Canon RF', aperture: 'f/2.8', filter: '77 mm',
+    },
+    {
+      sku: '1258B002-U963', upc: '013803064568', title: 'Canon EF 70-200mm f4L IS USM Lens (#963) *USED*',
+      model: 'EF 70-200mm f/4L IS USM', mount: 'Canon EF', aperture: 'f/4', filter: '67 mm',
+    },
+  ])('verifies the original Canon 70-200mm $sku by both retail identifiers', ({ sku, upc, title, model, mount, aperture, filter }) => {
+    const mpn = sku.split('-')[0];
+    const input = { ...gear(mpn, title, '3323', 'Canon'), sku, variantSku: sku, upc };
+    const result = prepare(input);
+    expect(result.review).toEqual([]);
+    expect(result.modelId).toBe('canon-' + mpn.toLowerCase());
+    expect(result.aspects).toMatchObject({
+      Model: [model], MPN: [mpn], Mount: [mount], 'Focal Length': ['70-200mm'], 'Maximum Aperture': [aperture],
+      Type: ['Zoom'], 'Focus Type': ['Auto & Manual'], 'Compatible Filter Size': [filter],
+    });
+    expect(prepare({ ...input, existing: result.aspects })).toMatchObject({ review: [], additions: {} });
+  });
+
   it('uses a verified battery part, without camera or retail package attributes', () => {
     const result = prepare(gear('4132C002', 'Canon LP-E6NH Battery', '43440', 'Canon'));
     expect(result.aspects).toMatchObject({ Model: ['LP-E6NH'], Chemistry: ['Li-Ion'] });
@@ -113,6 +135,14 @@ describe('manufacturer and unit evidence', () => {
     { ...camera, upc: '027242918511' }, { ...camera, upc: '027242903372' },
     gear('DSC-RX100', 'Sony RX100 M7 Camera', '31388', 'Sony'),
     gear('SEL2470GM', 'Sony FE 24-70mm f/2.8 GM II Lens', '3323', 'Sony'),
+    gear('3792C002', 'Canon RF70-200mm F2.8 L IS USM Z Lens', '3323', 'Canon'),
+    { ...gear('3792C002', 'Canon RF 70-200mm f/2.8L IS USM Lens', '3323', 'Canon'),
+      draftTitle: 'Canon RF 70-200mm f/2.8L IS USM Z Lens', upc: '013803325164' },
+    gear('1258B002', 'Canon EF 70-200mm f/4L IS II USM Lens', '3323', 'Canon'),
+    gear('1258B002', 'Canon EF 70-200mm f/4L IS USM II Lens', '3323', 'Canon'),
+    gear('1258B002', 'Canon EF 70-200mm f/4L USM Lens', '3323', 'Canon'),
+    gear('3792C002', 'Canon EF 70-200mm f/2.8L IS USM Lens', '3323', 'Canon'),
+    { ...gear('1258B002', 'Canon EF 70-200mm f/4L IS USM Lens', '3323', 'Canon'), upc: '013803325164' },
     gear('4147C002', 'Canon EOS R5 C Cinema Camera Body', '31388', 'Canon'),
     gear('4147C002', 'Canon EOS R5 Mark 2 Mirrorless Camera Body', '31388', 'Canon'),
     gear('592965', 'Sigma 28-70mm f/2.8 DG DN Contemporary for L-Mount', '3323', 'Sigma'),

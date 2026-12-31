@@ -346,10 +346,15 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Research missing eBay fields, verify live publishes and stop a running batch
+
+New drafts can fill supported model specifications from a matching eBay US Catalog record. A valid barcode or manufacturer part, brand, model, category and compatible edition must agree. The approved draft freezes the result. Added evidence for two Canon 70–200 lenses, Mamiya M645 bodies and the separate PD prism finder. See [verified specifics](docs/PHOTO_SPECIFICS.md).
+
+Incident #316 exposed a gap in post-publish verification. A missing Brand or MPN can now be verified against the same response's exact identifier. The app separates live listings needing review from uncertain attempts, shows which fields need attention, and avoids duplicate batch warnings. Armed schedules check aging live attempts through the original reconciliation command without cleanup, absence approval or another publish. Signed-in staff can choose **Stop this run** to cancel the remaining queue while the current eBay request and its verification finish.
+
 ### 2026-12-31: Stop the operator's running Publish All batch
 
-The current runner has no cancellation endpoint. Redeploy the unchanged application to stop the in-memory queue. Any already submitted item requires normal verification before retrying. Closing the browser does not stop a server-side run.
-
+The previous release had no cancellation endpoint. Redeploying the unchanged application stopped the in-memory queue. Any already submitted item requires normal verification before retrying. Closing the browser does not stop a server-side run.
 
 ### 2026-12-31: Restore required camera and lens specifics for Publish All
 

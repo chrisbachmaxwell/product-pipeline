@@ -132,6 +132,8 @@ export type ListingActualDetail = Readonly<{
   }>;
   condition: ListingCondition;
   aspects: Readonly<Record<string, readonly string[]>>;
+  /** Names with at least one catalog-sourced value, for verification diagnostics only. */
+  catalogAspectNames?: readonly string[];
   identifiers: ListingIdentifiers;
   commerce: Readonly<{
     price: ListingMoney | null;
@@ -626,7 +628,8 @@ function mergeAspectValues(
   target[name] = existing;
 }
 
-function tradingAspects(...sources: unknown[]): Readonly<Record<string, readonly string[]>> {
+function tradingAspects(...sources: unknown[]) {
+  const catalog = new Set<string>();
   const result: Record<string, string[]> = {};
   const names = new Map<string, string>();
   let count = 0;
@@ -641,12 +644,14 @@ function tradingAspects(...sources: unknown[]): Readonly<Record<string, readonly
       ensureAspectName(name, names);
       const values = boundedStringArray(row.Value, MAX_ASPECT_VALUES, 256);
       if (values.length === 0) return fail('INVALID_RESPONSE');
+      if (row.Source === 'Product') catalog.add(name);
       mergeAspectValues(result, name, values);
     }
   }
-  return Object.freeze(Object.fromEntries(
+  const aspects = Object.freeze(Object.fromEntries(
     Object.entries(result).map(([name, values]) => [name, Object.freeze(values)]),
   ));
+  return { aspects, catalogAspectNames: Object.freeze([...catalog].sort()) };
 }
 
 function inventoryAspects(value: unknown): Readonly<Record<string, readonly string[]>> {
@@ -861,7 +866,7 @@ export function parseTradingItemDetail(
   const listingDetails = optionalRecord(item.ListingDetails) ?? {};
   const itemSpecifics = optionalRecord(item.ItemSpecifics);
   const variationSpecifics = variation === null ? null : optionalRecord(variation.VariationSpecifics);
-  const aspects = tradingAspects(itemSpecifics, variationSpecifics);
+  const { aspects, catalogAspectNames } = tradingAspects(itemSpecifics, variationSpecifics);
   const quantity = quantityProjection(
     variation?.Quantity ?? item.Quantity,
     sellingStatus.QuantitySold,
@@ -901,6 +906,7 @@ export function parseTradingItemDetail(
       descriptors: conditionDescriptors(conditionContainer),
     }),
     aspects,
+    ...(catalogAspectNames.length ? { catalogAspectNames } : {}),
     identifiers: identifiersFromTrading(item.ProductListingDetails, aspects),
     commerce: Object.freeze({
       price: money(variation?.StartPrice ?? sellingStatus.CurrentPrice),

@@ -11,6 +11,19 @@ Open the item in **Listings**. Check the Shopify SKU, the selected eBay leaf cat
 - The live [eBay category rules](https://developer.ebay.com/api-docs/commerce/taxonomy/resources/category_tree/methods/getItemAspectsForCategory) control field names, allowed values, length, dependencies and the number of values. The small suggestion list in the editor is only a preview. New listing creates keep catalog content import disabled. There is no automatic acceptance of Seller Hub suggestions or AI fallback.
 - The single-item and Publish All paths save the same category-checked data in a local revision. An old draft can require a refresh. Both preflight and dispatch check the approved revision against fresh evidence. Changes require another revision and approval. No model lookup changes price, quantity, condition, identifiers or offer terms.
 
+## Automatic product research
+
+Both **Listings** and **Publish all ready** check missing model fields during new draft preparation. The app checks the reviewed model references and Shopify facts first, then looks for additional hardware details in the [eBay US Catalog](https://developer.ebay.com/api-docs/commerce/catalog/overview.html). The search uses a checked UPC/EAN or the part before the used-unit suffix. It sends no unit SKU, buyer data, description or title to this search. A unique summary must agree with the product detail, the selected category, brand, model and title. Conflicting editions, kits, mounts and identifiers are excluded.
+
+Catalog fields can include model, type, supported batteries, resolution, dimensions, compatible brand and optics. Saved edits and known unit facts take priority. The category filter checks every proposed value. The draft note names the catalog product and the fields it contributed. Missing required fields stay in review if access fails, the match is ambiguous, or no evidence supports them. Verify condition, shutter count, included accessories and warranty on the actual item. The app never imports catalog descriptions or pictures. It saves the selected specifics in the local revision before preflight. Neither dispatch nor reconciliation repeats the product search.
+
+The reader uses the existing eBay user read token with inventory scope. It only issues US Catalog search and exact numeric product GETs, rejects redirects and paged or ambiguous results, and caches positive matches for six hours and unavailable results for two minutes. It does not need a new seller grant or a separate AI key.
+
+### Reference products
+
+- [Canon RF 70–200mm F2.8 L IS USM](https://www.usa.canon.com/shop/p/rf70-200mm-f2-8-l-is-usm) and [EF 70–200mm f/4L IS USM](https://www.usa.canon.com/support/p/ef-70-200mm-f-4l-is-usm) have different mounts, apertures and filters. The RF Z and EF II are separate editions.
+- The [Mamiya M645 instructions](https://www.cameramanuals.org/mamiya_pdf/mamiya_m645.pdf#page=7) and [1000S instructions](https://www.cameramanuals.org/mamiya_pdf/mamiya_m_645_1000s.pdf#page=7) document the 6 × 4.5 cm SLR bodies and interchangeable finders. The camera title and film-frame features distinguish a kit from the [separate PD Prism Finder](https://www.cameramanuals.org/mamiya_pdf/mamiya_m645.pdf#page=44). The finder needs specific compatibility evidence. No film insert or finder edition is assumed.
+
 ## When Publish All reports missing specifics
 
 **Required by eBay** means the draft check stopped before sending a listing. The sync banner groups products with the same missing fields. Open each product's **Item specifics** for its own requirements.
@@ -21,7 +34,7 @@ Open the item in **Listings**. Check the Shopify SKU, the selected eBay leaf cat
 
 ## Checking a publish
 
-Only a fresh, uniquely bound active eBay listing with the approved item specifics on both Trading GetItem and the Inventory item counts as verified. Order within a multi-value field may differ. The check accepts extra unrelated fields. A returned listing number binds the subsequent verification to the same offer and listing. A mismatch or unavailable read leaves the attempt open for reconciliation.
+Only a fresh, uniquely bound active eBay listing with the approved item specifics on both Trading GetItem and the Inventory item counts as verified. Order within a multi-value field may differ. The check accepts extra unrelated fields. An approved Brand or MPN missing from a read's specifics can be confirmed only by the same read's exact product identifier (L161). A conflicting identifier or explicit field always blocks verification. The CLI reports fixed field labels, source and reason in `specificsDifferences`. Unknown field names are redacted. A catalog value can explain a conflict but cannot erase it. A returned listing number binds the subsequent verification to the same offer and listing. A mismatch or unavailable read leaves the attempt open for reconciliation.
 
 When a listing may be live, check the exact SKU and listing number in Seller Hub first. Compare the saved values with the approved draft. Avoid clearing the offer or publishing a second copy. Use the existing [create reconciliation procedure](LISTING_LIFECYCLE_DISPATCH.md#outcomes-and-recovery) for a delayed read. A repeat verification issues no listing writes. The number of suggestions shown in Seller Hub is not evidence of the saved fields.
 
