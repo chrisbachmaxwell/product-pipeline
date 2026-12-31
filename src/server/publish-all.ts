@@ -31,7 +31,8 @@
  * - runs are bounded (MAX_ITEMS) and single-flight, sharing the same lock
  *   as the one-item publish route
  */
-import { needsSpecificsCheck, SPECIFICS_UNCONFIRMED } from './publish-specifics.js';
+import { needsSpecificsCheck, publishVerificationNote, SPECIFICS_UNCONFIRMED } from './publish-specifics.js';
+import type { LiveListingCatalogRow } from './live-listing-catalog.js';
 import type { AspectFillRequest, AspectFillResult } from './aspect-filler.js';
 import { openListingControlStoreReadOnly } from '../listing-control-store/index.js';
 import { canCreateListingSku } from '../shared/listing-create-sku.js';
@@ -43,13 +44,15 @@ import {
   readIncidentLedgerSignalsFromArgv,
 } from './migration-state-reader.js';
 import {
-  observationWindowPassed, priorApproval, priorCreateBlocker, type PriorApproval, UNRESOLVED_CREATE_STUCK_MS,
+  createObservationTemplate, matchesCreateCheck, observationWindowPassed, priorApproval, priorCreateBlocker,
+  type PriorApproval, UNRESOLVED_CREATE_STUCK_MS,
 } from './publish-replay.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from './order-import-trigger.js';
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
 export const MAX_ITEMS = 30;
+const MAX_MAINTENANCE_CHECKS = 10;
 /** Pause before the forced catalog re-read after a catalog-side draft refusal. */
 const CATALOG_REREAD_PAUSE_MS = 30_000;
 /**
@@ -175,7 +178,7 @@ export type PublishAllStatus = Readonly<{
   /** When currentStep began, so the UI can show how long it has taken. */
   stepStartedAtUtc: string | null;
   items: readonly PublishAllItem[];
-  /** Set when an unknown failure shape stopped the run. */
+  stopRequested: boolean;
   stopReason: string | null;
 }>;
 
@@ -190,17 +193,28 @@ type MutableStatus = {
   currentStep: string | null;
   stepStartedAtUtc: string | null;
   items: PublishAllItem[];
+  stopRequested: boolean;
   stopReason: string | null;
 };
 
 const status: MutableStatus = {
   state: 'idle', startedAtUtc: null, finishedAtUtc: null, startedBy: null,
   totalReady: 0, currentSku: null, maintenanceSku: null, currentStep: null, stepStartedAtUtc: null,
-  items: [], stopReason: null,
+  items: [], stopRequested: false, stopReason: null,
 };
 
 export function getPublishAllStatus(): PublishAllStatus {
   return Object.freeze({ ...status, items: [...status.items] });
+}
+
+// A stale tab cannot cancel a newer run. Wake a rate-limit pause, but
+// never kill a ceremony in flight or abandon its receipt verification.
+let wakePause: (() => void) | null = null;
+export function requestPublishAllStop(startedAtUtc: string): boolean {
+  if (status.state !== 'running' || !startedAtUtc || status.startedAtUtc !== startedAtUtc) return false;
+  status.stopRequested = true;
+  wakePause?.();
+  return true;
 }
 
 function parseArgvEnv(name: string): readonly string[] | null {
@@ -220,11 +234,13 @@ function parseArgvEnv(name: string): readonly string[] | null {
 
 type SnapshotRow = {
   id: string;
+  lifecycleStatus?: string;
   readyToList?: boolean;
   readyToListGaps?: readonly string[];
-  shopify: { sku: string; title: string; imageCount?: number } | null;
-  ebay?: { restockOffer?: unknown };
-  audit?: { attentionReasons?: readonly string[] };
+  shopify: { sku: string; title: string; imageCount?: number; available?: number | null; productStatus?: string } | null;
+  ebay?: Partial<Pick<LiveListingCatalogRow['ebay'], 'sku' | 'listingId' | 'offerId' | 'activeMatchCount'
+    | 'offerCount' | 'inventoryItemCount' | 'unpublishedArtifactCount'>> & { restockOffer?: unknown };
+  audit?: { attentionReasons?: readonly string[]; verified?: boolean };
 };
 
 /** An operator override leaf the Publish-All saves must carry, not drop. */
@@ -590,11 +606,98 @@ function readLatestRevision(catalogId: string): string | null {
   }
 }
 
+function hasLiveListing(row: SnapshotRow): boolean {
+  return row.lifecycleStatus === 'active' || !!row.ebay?.listingId || (row.ebay?.activeMatchCount ?? 0) > 0;
+}
+
 function readyRows(rows: readonly SnapshotRow[], limit: number) {
   const excluded = excludedSkus();
   return rows.filter((row): row is SnapshotRow & { shopify: { sku: string; title: string } } =>
-    row.readyToList === true && row.shopify !== null
+    row.readyToList === true && row.shopify !== null && !hasLiveListing(row)
     && !row.shopify.sku.startsWith('PIPELINE-TEST') && !excluded.has(row.shopify.sku)).slice(0, limit);
+}
+
+function agingCreateJobs(argv: readonly string[] | null, dependencies: PublishAllDependencies) {
+  const jobs = new Map<string, string | null>();
+  if (dependencies.agingUnresolvedCreateSkus) {
+    for (const sku of dependencies.agingUnresolvedCreateSkus()) jobs.set(sku, null);
+    return jobs;
+  }
+  const signals = readIncidentLedgerSignalsFromArgv(argv, new Date(Date.now() - 24 * 60 * 60_000).toISOString());
+  const cutoff = Date.now() - UNRESOLVED_CREATE_STUCK_MS;
+  for (const create of signals?.unresolvedCreates ?? []) {
+    if (!jobs.has(create.sku) && Date.parse(create.reservedAtUtc) < cutoff) jobs.set(create.sku, create.jobId);
+  }
+  return jobs;
+}
+
+/** Only the existing reconcile CLI can close the original attempt. It checks
+ * the saved approval, publish receipt and fresh provider evidence. An absent
+ * listing, an artifact, or a failed read here never grants recovery authority. */
+async function recheckActiveCreates(
+  dependencies: PublishAllDependencies,
+  probe: readonly string[],
+  jobs: ReadonlyMap<string, string | null>,
+  rows: readonly SnapshotRow[],
+  scheduledStep?: (sku: string) => void,
+): Promise<number> {
+  const lookup = dependencies.findUnresolvedCreate ?? ((sku) => findUnresolvedListingCreateFromArgv(probe, sku, true));
+  const revision = dependencies.latestRevisionDigest ?? readLatestRevision;
+  const runStep = dependencies.runStep ?? createProcessStepRunner();
+  let checks = 0;
+  for (const [sku, jobId] of jobs) {
+    if (checks >= MAX_MAINTENANCE_CHECKS || (scheduledStep && status.stopRequested)) break;
+    if (!canCreateListingSku(sku)) continue;
+    const matches = rows.filter((row) => row.shopify?.sku === sku);
+    const row = matches[0];
+    const ebay = row?.ebay;
+    if (matches.length !== 1 || row.lifecycleStatus !== 'active' || row.audit?.verified !== true
+      || row.shopify?.productStatus !== 'ACTIVE' || (row.shopify.available ?? 0) <= 0
+      || row.readyToList || ebay?.sku !== sku || ebay.restockOffer || ebay.activeMatchCount !== 1
+      || ebay.inventoryItemCount !== 1 || ebay.offerCount !== 1 || ebay.unpublishedArtifactCount !== 0
+      || !/^[0-9]{1,19}$/.test(ebay.listingId ?? '') || !/^[0-9]{1,19}$/.test(ebay.offerId ?? '')) continue;
+    // The periodic run owns the lock. Startup yields to an operator after
+    // each probe and abandons the pass if another publish has begun.
+    if (!scheduledStep) {
+      if (checks > 0) await (dependencies.sleep ?? defaultSleep)(45_000);
+      if (!tryAcquirePublishLock()) break;
+    }
+    try {
+      const open = lookup(sku);
+      if (!open || (jobId && jobId !== open.jobId) || !observationWindowPassed(open)) continue;
+      const revisionDigest = revision(row.id);
+      if (!revisionDigest || !DIGEST.test(revisionDigest)) continue;
+      scheduledStep?.(sku);
+      checks += 1;
+      const { json } = await runStep(substituteArgv(probe, {
+        sku, catalogId: row.id, revisionDigest, jobId: open.jobId, attemptId: open.attemptId,
+      }));
+      const bound = matchesCreateCheck(json, open.jobId, open.attemptId)
+        && (json.listingId == null || json.listingId === ebay.listingId)
+        && (json.offerId == null || json.offerId === ebay.offerId);
+      if (bound && json.status === 'reconciled' && json.resolution === 'resolved_existing'
+        && json.specificsStatus === 'verified' && json.listingId === ebay.listingId && json.offerId === ebay.offerId) {
+        info(`[Publish All] verified existing eBay listing for ${sku}`);
+      } else {
+        const note = bound ? publishVerificationNote(json) : null;
+        warn(`[Publish All] ${sku} verification pending. ${note ?? SPECIFICS_UNCONFIRMED}`);
+      }
+    } catch {
+      warn(`[Publish All] unable to verify existing eBay listing for ${sku}`);
+    } finally {
+      if (!scheduledStep) releasePublishLock();
+    }
+  }
+  return checks;
+}
+
+async function recheckAfterStartup(dependencies: PublishAllDependencies) {
+  const probe = createObservationTemplate(parseArgvEnv('PUBLISH_RECONCILE_ARGV'));
+  if (!probe || publishLockHeld) return;
+  const jobs = agingCreateJobs(probe, dependencies);
+  if (!jobs.size) return;
+  const snapshot = await (dependencies.getSnapshot ?? currentSnapshot)();
+  await recheckActiveCreates(dependencies, probe, jobs, snapshot.rows);
 }
 
 /** Operator preview only. Never spawn a command, save a draft or expose ledger identifiers. */
@@ -636,7 +739,19 @@ export function startPublishAllRun(
   if (!tryAcquirePublishLock()) return { started: false };
 
   const runStep = dependencies.runStep ?? createProcessStepRunner();
-  const sleep = dependencies.sleep ?? defaultSleep;
+  const wait = dependencies.sleep ?? defaultSleep;
+  const stopped = new Error('Stopped by the operator.');
+  const checkStop = () => { if (status.stopRequested) throw stopped; };
+  const sleep = async (ms: number) => {
+    checkStop();
+    try {
+      const wake = new Promise<void>(resolve => { wakePause = resolve; });
+      await Promise.race([wait(ms), wake]);
+    } finally {
+      wakePause = null;
+    }
+    checkStop();
+  };
   const now = dependencies.now ?? (() => new Date().toISOString());
   const maxItems = dependencies.maxItems ?? MAX_ITEMS;
   const getSnapshot = dependencies.getSnapshot ?? currentSnapshot;
@@ -653,14 +768,6 @@ export function startPublishAllRun(
     ?? (async (categoryId: string) => (await import('./ebay-category-aspects.js'))
       .getEbayCategoryAspects(categoryId));
   const fillAspects = dependencies.fillAspects ?? null;
-  const agingUnresolvedCreateSkus = dependencies.agingUnresolvedCreateSkus ?? (() => {
-    const signals = readIncidentLedgerSignalsFromArgv(
-      reconcileArgv, new Date(Date.now() - 24 * 60 * 60_000).toISOString());
-    const cutoff = Date.now() - UNRESOLVED_CREATE_STUCK_MS;
-    return new Set((signals?.unresolvedCreates ?? [])
-      .filter((create) => Date.parse(create.reservedAtUtc) < cutoff)
-      .map((create) => create.sku));
-  });
   const findUnresolvedCreate = dependencies.findUnresolvedCreate
     ?? ((sku: string) => findUnresolvedListingCreateFromArgv(reconcileArgv, sku));
   const findUnresolvedRecovery = dependencies.findUnresolvedRecovery
@@ -679,6 +786,7 @@ export function startPublishAllRun(
   status.stepStartedAtUtc = now();
   status.items = [];
   status.stopReason = null;
+  status.stopRequested = false;
 
   const step = (label: string | null): void => {
     status.currentStep = label;
@@ -696,7 +804,7 @@ export function startPublishAllRun(
     catalogId: string; sku: string; revisionDigest: string;
     dispatchJson: Record<string, unknown>;
   }): Promise<void> => {
-    if (!reconcileArgv || !recoverArgv || !recoverReconcileArgv) return;
+    if (status.stopRequested || !reconcileArgv || !recoverArgv || !recoverReconcileArgv) return;
     const { jobId, attemptId, intentKey, offerId } = input.dispatchJson;
     const manifestDigest = input.dispatchJson.manifestDigest;
     const offerMissing = offerId === null && input.dispatchJson.status === 'dispatched-unresolved';
@@ -719,6 +827,7 @@ export function startPublishAllRun(
       if (observedOfferId !== null
         && (typeof observedOfferId !== 'string' || !/^[0-9]{1,19}$/.test(observedOfferId))) return;
       const recoveryValues = { ...values, offerId: observedOfferId ?? 'none' };
+      checkStop();
       const recovered = await runStep(substituteArgv(recoverArgv, recoveryValues));
       if (recovered.json?.status === 'recovered-and-reconciled') return;
       const recoveryJobId = recovered.json?.recoveryJobId;
@@ -746,7 +855,7 @@ export function startPublishAllRun(
     source: UnresolvedCreateSource;
     revisionDigest: string;
   }>): Promise<void> => {
-    if (!reconcileArgv || !recoverArgv || !recoverReconcileArgv) return;
+    if (status.stopRequested || !reconcileArgv || !recoverArgv || !recoverReconcileArgv) return;
     const { row, source, revisionDigest } = input;
     const sku = row.shopify.sku;
     const values: Record<string, string> = {
@@ -786,7 +895,7 @@ export function startPublishAllRun(
       // The provider DELETE can be visible to the exact adapter before the
       // catalog capture converges. Wait before the zero-write closeout; the
       // previous ordering logged success first and then left both jobs open.
-      await sleep(30_000);
+      await wait(30_000);
       const closed = await runStep(substituteArgv(recoverReconcileArgv, {
         ...values, offerId, recoveryJobId, recoveryAttemptId,
       }));
@@ -802,14 +911,24 @@ export function startPublishAllRun(
     try {
       const draftService = await draftServicePromise;
       const snapshot = await getSnapshot();
+      checkStop();
       // Manual Publish all ready only acts on ready rows. Catalog-wide
       // maintenance can encounter archived and sold-out items, and belongs
       // to the scheduled run. Per-item verification below stays in both.
       const scheduled = startedBy === 'schedule';
-      let stuckSkus: ReadonlySet<string> = new Set();
+      let stuckJobs = new Map<string, string | null>();
+      let activeChecks = 0;
       if (scheduled) {
         try {
-          stuckSkus = agingUnresolvedCreateSkus();
+          stuckJobs = agingCreateJobs(reconcileArgv, dependencies);
+          for (const sku of confirmations.keys()) stuckJobs.delete(sku);
+          const probe = createObservationTemplate(reconcileArgv);
+          if (probe && stuckJobs.size) {
+            activeChecks = await recheckActiveCreates(dependencies, probe, stuckJobs, snapshot.rows, (sku) => {
+              status.maintenanceSku = sku;
+              step('Checking the existing eBay listing against the approved draft');
+            });
+          }
         } catch {
           // Best-effort. The watchdog keeps showing the warning.
         }
@@ -817,9 +936,9 @@ export function startPublishAllRun(
       const possibleWedged = scheduled ? snapshot.rows.filter(
         (row): row is SnapshotRow & { shopify: { sku: string; title: string } } =>
           row.shopify !== null
-          && !row.ebay?.restockOffer
+          && !hasLiveListing(row) && !row.ebay?.restockOffer
           && (row.audit?.attentionReasons?.includes('ebay_unpublished_artifact') === true
-            || stuckSkus.has(row.shopify.sku))) : [];
+            || stuckJobs.has(row.shopify.sku))) : [];
       // The catalog's artifact reason is intentionally broad. Only a row with
       // an exact unresolved ProductPipeline create and a bound draft revision
       // can enter the existing recovery ceremony. Select those executable
@@ -831,7 +950,7 @@ export function startPublishAllRun(
         revisionDigest: string;
       }>> = [];
       const seenRecoverySkus = new Set<string>();
-      if (reconcileArgv && recoverArgv && recoverReconcileArgv) {
+      if (reconcileArgv && recoverArgv && recoverReconcileArgv && activeChecks < MAX_MAINTENANCE_CHECKS) {
         for (const row of possibleWedged) {
           const sku = row.shopify.sku;
           // A confirmation permits only the two reads below, never residue cleanup.
@@ -843,7 +962,7 @@ export function startPublishAllRun(
             const revisionDigest = latestRevisionDigest(row.id);
             if (revisionDigest === null) continue;
             recoveryCandidates.push({ row, source, revisionDigest });
-            if (recoveryCandidates.length >= 10) break;
+            if (recoveryCandidates.length + activeChecks >= MAX_MAINTENANCE_CHECKS) break;
           } catch {
             // Read-only selection is best-effort. A row without verified
             // ledger evidence must never consume or receive recovery authority.
@@ -851,6 +970,7 @@ export function startPublishAllRun(
         }
       }
       for (const candidate of recoveryCandidates) {
+        checkStop();
         status.maintenanceSku = candidate.row.shopify.sku;
         step('Checking for leftover eBay data before selecting items to publish');
         await sweepResidue(candidate);
@@ -872,6 +992,7 @@ export function startPublishAllRun(
       // before a ceremony instead of burning one intent per item.
       const learnedRequired = new Map<string, string[]>();
       for (const [index, row] of ready.entries()) {
+        checkStop();
         const sku = row.shopify.sku;
         const title = row.shopify.title;
         const isLast = index === ready.length - 1;
@@ -928,6 +1049,7 @@ export function startPublishAllRun(
         for (let attempt = 0; attempt < 2 && prepared === null; attempt += 1) {
           try {
             const dto = await draftService.get(row.id);
+            if (status.stopRequested) break;
             specificsNotes = dto.specificsReview?.notes ?? [];
             if (dto.specificsReview?.review.length) {
               reviewReason = dto.specificsReview.review.join(' ');
@@ -991,6 +1113,7 @@ export function startPublishAllRun(
             }
           }
         }
+        checkStop();
         if (prepared === null) {
           record({ sku, title, status: 'skipped', reason: reviewReason ?? draftSkipReason(prepareFailure, catalogDown) });
           if (!isLast) await sleep(45_000);
@@ -1173,9 +1296,11 @@ export function startPublishAllRun(
               step('eBay check hit a temporary error — retrying in 90s');
               await sleep(90_000);
             }
+            checkStop();
             step('Checking the listing with eBay (preflight)');
             const values = { catalogId: row.id, sku, revisionDigest };
             const preflight = await runStep(substituteArgv(preflightArgv, values));
+            checkStop();
             const code = typeof preflight.json?.code === 'string' ? preflight.json.code : null;
             const digest = preflight.json?.manifestDigest;
             if (typeof digest === 'string' && DIGEST.test(digest)) {
@@ -1421,6 +1546,7 @@ export function startPublishAllRun(
         let dispatchStatus = 'no-summary';
         let listingId: string | null = null;
         let published = false;
+        let verificationNote: string | null = null;
         let providerFailureNote: string | null = null;
         let cleanedDispatch: Record<string, unknown> | null = null;
         // Incident #212: eBay answered a create with a 5xx ("A system error
@@ -1440,6 +1566,7 @@ export function startPublishAllRun(
           for (let pass = 0; pass < 2; pass += 1) {
             step('Pausing 40s before publishing (Shopify rate limit)');
             await sleep(40_000);
+            checkStop();
             step('Publishing to eBay');
             dispatched = await runStep(substituteArgv(dispatchArgv, {
               catalogId: row.id, sku, revisionDigest, manifestDigest,
@@ -1480,6 +1607,7 @@ export function startPublishAllRun(
             ? dispatched.json.status : 'no-summary';
           listingId = typeof dispatched.json?.listingId === 'string'
             ? dispatched.json.listingId : null;
+          verificationNote = publishVerificationNote(dispatched.json);
           // A listing number alone cannot confirm the saved item specifics.
           published = (dispatchStatus === 'dispatched-and-reconciled'
             || dispatchStatus === 'created-and-reconciled') && listingId !== null
@@ -1488,18 +1616,24 @@ export function startPublishAllRun(
           // capture. With a listing id in hand, reconcile patiently before
           // declaring failure — the first proving run marked 11 LIVE listings
           // failed for want of this loop (2026-09-23).
-          if (!published && listingId !== null && reconcileArgv
+          const probe = createObservationTemplate(reconcileArgv);
+          if (!published && listingId !== null && probe
             && typeof dispatched.json?.jobId === 'string'
             && typeof dispatched.json?.attemptId === 'string') {
             for (let attempt = 0; attempt < 4 && !published; attempt += 1) {
               step('Confirming the listing is live on eBay');
-              await sleep(10_000 + attempt * 10_000);
-              const reconciled = await runStep(substituteArgv(reconcileArgv, {
+              await wait(10_000 + attempt * 10_000);
+              const reconciled = await runStep(substituteArgv(probe, {
                 catalogId: row.id, sku, revisionDigest,
                 jobId: dispatched.json.jobId, attemptId: dispatched.json.attemptId,
               }));
-              published = reconciled.json?.resolution === 'resolved_existing'
-                && reconciled.json.specificsStatus === 'verified' && reconciled.json.listingId === listingId;
+              const check = reconciled.json;
+              if (!matchesCreateCheck(check, dispatched.json.jobId, dispatched.json.attemptId)
+                || (check.listingId != null && check.listingId !== listingId)
+                || (check.offerId != null && dispatched.json.offerId != null && check.offerId !== dispatched.json.offerId)) continue;
+              published = check.status === 'reconciled' && check.resolution === 'resolved_existing'
+                && check.specificsStatus === 'verified' && check.listingId === listingId;
+              if (!published) verificationNote = publishVerificationNote(check) ?? verificationNote;
             }
           }
           if (published || listingId !== null || needsSpecificsCheck(dispatched.json)
@@ -1573,7 +1707,9 @@ export function startPublishAllRun(
           record({ sku, title, status: 'published', listingId, ...(notes.length > 0 ? { reason: notes.join(' ') } : {}) });
           info(`[Publish All] ${sku} live as ${listingId}`);
         } else if (listingId !== null || needsSpecificsCheck(dispatched.json)) {
-          record({ sku, title, status: 'failed', reason: SPECIFICS_UNCONFIRMED, ...(listingId ? { listingId } : {}) });
+          const reason = verificationNote ?? SPECIFICS_UNCONFIRMED;
+          warn(`[Publish All] ${sku} verification pending. ${reason}`);
+          record({ sku, title, status: 'failed', reason, ...(listingId ? { listingId } : {}) });
         } else if (dispatched.json?.code === 'CREATE_INTENT_ALREADY_RECORDED') {
           record({ sku, title, status: 'skipped', reason: replayBlocker
             ?? 'The refreshed draft was also refused as already used — the next run retries it.' });
@@ -1603,6 +1739,7 @@ export function startPublishAllRun(
         }
         if (!isLast) await sleep(60_000);
       }
+      checkStop();
       status.state = 'finished';
       const published = status.items.filter((item) => item.status === 'published').length;
       info(`[Publish All] finished: ${published} published, `
@@ -1610,11 +1747,13 @@ export function startPublishAllRun(
     } catch (error) {
       status.stopReason = error instanceof Error ? error.message : 'unexpected failure';
       status.state = 'stopped';
-      warn(`[Publish All] crashed: ${status.stopReason}`);
+      if (error === stopped) info('[Publish All] stopped by operator');
+      else warn(`[Publish All] crashed: ${status.stopReason}`);
     } finally {
       status.currentSku = null;
       status.maintenanceSku = null;
       step(null);
+      status.stopRequested = false;
       status.finishedAtUtc = now();
       releasePublishLock();
     }
@@ -1639,6 +1778,12 @@ export function initPublishAllSchedule(
     return null;
   }
   info(`[Publish All] scheduled every ${minutes} minutes`);
+  // Check aged live creates once, without starting a batch or waiting a
+  // full schedule interval after a deployment. Never publish on startup.
+  const initial = setTimeout(() => {
+    recheckAfterStartup(dependencies).catch(() => warn('[Publish All] startup verification unavailable'));
+  }, 30_000);
+  initial.unref?.();
   const timer = setInterval(() => {
     const result = startPublishAllRun('schedule', dependencies);
     if (!result.started) info('[Publish All] scheduled run skipped (busy or unarmed)');

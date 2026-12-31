@@ -15,6 +15,7 @@ export type PhotoInput = Readonly<{
   draftTitle?: string | null;
   descriptionHtml: string | null;
   categoryId: string;
+  categoryName?: string | null;
   existing: Specifics;
 }>;
 
@@ -67,6 +68,7 @@ function titleMatches(model: PhotoModel, title: string): boolean {
   if (model.kind === 'lens') {
     if (/\b(?:body|kit|adapter|cap|hood|collar|filter|case)\b/i.test(text.split(/\bwith\b|\bw\//i)[0]!)) return false;
     if (model.mount && lensMounts(text).some(mount => key(mount) !== key(model.mount!))) return false;
+    if (model.id === 'canon-3792c002' && /\bz\b/i.test(text)) return false;
     if (model.id === 'sigma-30-ex-dc-nikon-f' && /\b(?:art|dn|contemporary|sports?)\b/i.test(text)) return false;
     const focal = deriveLensAspects(text + ' Lens');
     for (const name of ['Focal Length', 'Maximum Aperture']) {
@@ -174,7 +176,7 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
 function sourceFacts(input: PhotoInput, rows: string[], schema: EbayCategorySchema | null, review: string[]): Specifics {
   const derive = (title: string, features: string[]) => input.categoryId === '3323'
     ? lensSourceFacts(title, features, review)
-    : cameraTitleFacts(title, input.categoryId, schema, input.brand);
+    : cameraTitleFacts(title, input.categoryId, schema, input.brand, features, input.categoryName);
   const facts = derive(input.title, rows);
   if (input.draftTitle && input.draftTitle !== input.title) {
     const draft = derive(input.draftTitle, []);
@@ -186,7 +188,7 @@ function sourceFacts(input: PhotoInput, rows: string[], schema: EbayCategorySche
 }
 
 export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySchema | null,
-  models: readonly PhotoModel[] = PHOTO_MODELS) {
+  models: readonly PhotoModel[] = PHOTO_MODELS, researched: Specifics = {}) {
   const { model, review } = identifyPhotoModel(input, models);
   const rows = descriptionRows(input.descriptionHtml);
   const unit = unitSpecifics(input, rows);
@@ -202,7 +204,7 @@ export function preparePhotoSpecifics(input: PhotoInput, schema: EbayCategorySch
       }
     }
   }
-  const proposed: Record<string, readonly string[]> = { ...(model?.aspects ?? sourceFacts(input, rows, schema, review)) };
+  const proposed: Record<string, readonly string[]> = { ...researched, ...(model?.aspects ?? sourceFacts(input, rows, schema, review)) };
   // These fields cannot be inferred from a model, even if a future record
   // accidentally includes the contents of the original retail box.
   for (const name of Object.keys(proposed)) {

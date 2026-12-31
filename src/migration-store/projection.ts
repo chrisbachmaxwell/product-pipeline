@@ -452,6 +452,13 @@ export function findUnresolvedListingCreateRecoveryReadOnly(input: {
   }
 }
 
+// The signed-in warning may distinguish these failure classes. Never project
+// arbitrary exception text, provider fields or approval evidence.
+const CREATE_CHECK_CODES = [
+  'CREATE_SPECIFICS_MISMATCH', 'CREATE_SPECIFICS_UNVERIFIED', 'CREATE_DESCRIPTION_MISMATCH',
+  'CREATE_STATE_UNVERIFIED', 'CREATE_OFFER_UNPUBLISHED', 'CREATED_STATE_NOT_YET_OBSERVED',
+] as const;
+
 export type IncidentLedgerSignals = Readonly<{
   /**
    * The oldest eBay order observation with no resolution. The poll cursor
@@ -465,7 +472,10 @@ export type IncidentLedgerSignals = Readonly<{
     fifthLatestIntentMs?: number | null;
   } | null;
   /** Unresolved listing-create jobs (no attempt resolution yet). */
-  unresolvedCreates: ReadonlyArray<{ sku: string; jobId: string; reservedAtUtc: string }>;
+  unresolvedCreates: ReadonlyArray<{
+    sku: string; jobId: string; reservedAtUtc: string;
+    latestCode?: typeof CREATE_CHECK_CODES[number];
+  }>;
   /** Unresolved fulfillment (tracking push) jobs — a buyer is waiting. */
   unresolvedFulfillments: ReadonlyArray<{ subject: string; reservedAtUtc: string }>;
   /**
@@ -502,15 +512,36 @@ export function readIncidentLedgerSignalsReadOnly(input: {
   try {
     const database = new Database(input.databasePath, { readonly: true, fileMustExist: true });
     try {
-      const unresolved = database.prepare(
-        'SELECT e.binding_key AS binding, j.job_id AS jobId, j.reserved_at_utc AS reservedAtUtc '
-        + 'FROM execution_jobs j '
-        + 'JOIN external_identities e ON e.identity_key = j.target_identity_key '
-        + 'JOIN intent_attempts a ON a.job_id = j.job_id '
-        + 'LEFT JOIN attempt_resolutions r ON r.attempt_id = a.attempt_id '
-        + "WHERE j.job_id LIKE 'listing-create-job:%' AND r.resolution_id IS NULL "
-        + 'ORDER BY j.reserved_at_utc DESC LIMIT 20',
-      ).all() as Array<{ binding: string; jobId: string; reservedAtUtc: string }>;
+      // A SKU can be reused. Bind the check to the same approved manifest
+      // and dispatch window. Rank before reading exceptions so a later
+      // unknown or clean result cannot revive a superseded diagnosis.
+      const unresolved = database.prepare(`
+        WITH pending AS (
+          SELECT e.binding_key AS binding, j.job_id AS jobId, j.reserved_at_utc AS reservedAtUtc,
+                 j.scope_key, j.target_identity_key, j.approval_evidence_digest, a.recorded_epoch_ms
+          FROM execution_jobs j
+          JOIN external_identities e ON e.identity_key = j.target_identity_key
+          JOIN intent_attempts a ON a.job_id = j.job_id
+          LEFT JOIN attempt_resolutions r ON r.attempt_id = a.attempt_id
+          WHERE j.job_id LIKE 'listing-create-job:%' AND j.responsibility = 'listingCreate'
+            AND r.resolution_id IS NULL
+          ORDER BY j.reserved_at_utc DESC LIMIT 20
+        ), checks AS (
+          SELECT p.jobId, run.run_id, run.result_digest,
+                 ROW_NUMBER() OVER (PARTITION BY p.jobId ORDER BY run.completed_epoch_ms DESC, run.rowid DESC) AS rank
+          FROM pending p JOIN reconciliation_runs run
+            ON run.scope_key = p.scope_key AND run.target_identity_key = p.target_identity_key
+           AND run.responsibility = 'listingCreate' AND run.mode = 'production_canary'
+           AND run.source_snapshot_digest = p.approval_evidence_digest
+           AND run.started_epoch_ms >= p.recorded_epoch_ms AND run.completed_epoch_ms <= ?
+           AND run.status = 'passed' AND run.external_writes_observed = 0
+        )
+        SELECT p.binding, p.jobId, p.reservedAtUtc, CASE WHEN COUNT(x.code) = 1 THEN MAX(x.code) END AS code
+        FROM pending p LEFT JOIN checks c ON c.jobId = p.jobId AND c.rank = 1
+        LEFT JOIN reconciliation_exceptions x ON x.run_id = c.run_id
+          AND x.subject_identity_key = p.target_identity_key AND x.details_digest = c.result_digest
+        GROUP BY p.jobId ORDER BY p.reservedAtUtc DESC
+      `).all(Date.now()) as Array<{ binding: string; jobId: string; reservedAtUtc: string; code: unknown }>;
       const rejectionGroups = (responsibility: string) => database.prepare(
         'SELECT e.binding_key AS binding, COUNT(*) AS count, MAX(j.reserved_at_utc) AS lastAtUtc '
         + 'FROM execution_jobs j '
@@ -555,9 +586,13 @@ export function readIncidentLedgerSignalsReadOnly(input: {
           sourceCreatedMs: stuckOrder.sourceCreatedMs,
           fifthLatestIntentMs: stuckOrder.fifthLatestIntentMs,
         }),
-        unresolvedCreates: unresolved.map((row) => Object.freeze({
-          sku: sku(row.binding), jobId: row.jobId, reservedAtUtc: row.reservedAtUtc,
-        })),
+        unresolvedCreates: unresolved.map((row) => {
+          const latestCode = CREATE_CHECK_CODES.find((code) => code === row.code);
+          return Object.freeze({
+            sku: sku(row.binding), jobId: row.jobId, reservedAtUtc: row.reservedAtUtc,
+            ...(latestCode ? { latestCode } : {}),
+          });
+        }),
         unresolvedFulfillments: unresolvedFulfillments.map((row) => Object.freeze({
           subject: sku(row.binding), reservedAtUtc: row.reservedAtUtc,
         })),

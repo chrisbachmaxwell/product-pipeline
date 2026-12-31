@@ -27,6 +27,7 @@ import {
   type ListingIdentity,
   type ListingRevision,
 } from '../listing-control-store/index.js';
+import { photoFieldLabel } from '../shared/publish-check.js';
 import { LISTING_DRAFT_SCOPE } from '../listing-control-config.js';
 import type { ListingDraftBasis } from '../server/listing-draft-service.js';
 import {
@@ -662,6 +663,8 @@ export type LifecycleOutcome = Readonly<{
   observedOfferId: string | null;
   observedDigest: Digest;
   specificsStatus?: 'verified' | 'mismatch' | 'unverified';
+  specificsDifferences?: readonly SpecificDifference[];
+  descriptionMismatch?: boolean;
 }>;
 
 function workspaceRowDigest(workspace: ListingWorkspaceDto): Digest {
@@ -715,23 +718,47 @@ export function createReadbackEvidence(
 
 type Specifics = ListingCreateManifest['proposed']['aspects'];
 
-// eBay can reorder a multi-select field and add its own unrelated fields.
-// Require every approved name and the complete set of values for that name.
-// In particular, an inventory value cannot stand in for a missing GetItem
-// specific. Product identifiers and catalog suggestions are not readback.
-function matchesApprovedAspects(expected: Specifics, saved: Specifics): boolean {
-  const names = Object.keys(expected);
-  return names.length > 0 && names.every(name => {
-    const values = expected[name]!;
-    const actual = Object.hasOwn(saved, name) ? saved[name] : undefined;
-    return Array.isArray(actual) && values.length > 0 && actual.length === values.length
-      && values.every(value => actual.includes(value));
-  });
+type SpecificDifference = Readonly<{
+  field: string;
+  source: 'listing' | 'inventory';
+  reason: 'missing' | 'different' | 'catalog';
+}>;
+
+type SavedIdentifiers = Readonly<{ brand: string | null; mpn: string | null }>;
+
+// GetItem ProductListingDetails.BrandMPN and Inventory product.brand/mpn
+// can carry the same approved single value separately from item specifics.
+// Never borrow evidence between providers, ignore a conflicting specific,
+// or treat a similar label as proof that the exact key is absent.
+function differingApprovedAspects(
+  expected: Specifics, source: SpecificDifference['source'], saved: Readonly<{
+    aspects: Specifics; identifiers: SavedIdentifiers; catalogAspectNames?: readonly string[];
+  }>,
+): SpecificDifference[] {
+  const differences: SpecificDifference[] = [];
+  for (const [name, values] of Object.entries(expected)) {
+    const actual = Object.hasOwn(saved.aspects, name) ? saved.aspects[name] : undefined;
+    const identifier = name === 'Brand' ? saved.identifiers?.brand : name === 'MPN' ? saved.identifiers?.mpn : null;
+    const alias = (name === 'Brand' || name === 'MPN') && Object.keys(saved.aspects).some(key =>
+      key !== name && key.normalize('NFKC').trim().toLowerCase() === name.toLowerCase());
+    const identifierMatches = values.length === 1 && values[0] === identifier;
+    if (!alias && (identifier == null || identifierMatches)) {
+      if (actual === undefined && identifierMatches) continue;
+      if (Array.isArray(actual) && values.length > 0 && actual.length === values.length
+        && values.every(value => actual.includes(value))) continue;
+    }
+    differences.push({
+      field: photoFieldLabel(name), source,
+      reason: !alias && actual === undefined && identifier == null ? 'missing'
+        : saved.catalogAspectNames?.includes(name) ? 'catalog' : 'different',
+    });
+  }
+  return differences;
 }
 
 function verifyCreatedSpecifics(
   workspace: ListingWorkspaceDto, approved: ListingCreateManifest,
-): NonNullable<LifecycleOutcome['specificsStatus']> {
+): Readonly<{ status: NonNullable<LifecycleOutcome['specificsStatus']>; differences: readonly SpecificDifference[] }> {
   const { catalog: row, evidence, ebayDetail: detail } = workspace;
   const { identity, proposed } = approved;
   const item = detail?.management.inventoryItem;
@@ -753,9 +780,13 @@ function verifyCreatedSpecifics(
     || !detail.actual.lifecycle.active || !detail.management.lifecycleAligned
     || offer.status !== 'PUBLISHED' || offer.listingStatus !== 'ACTIVE' || offer.listingOnHold === true
     || detail.actual.category.primary.id !== proposed.categoryId || offer.primaryCategoryId !== proposed.categoryId
-    || !detail.actual.aspects || !item.aspects) return 'unverified';
-  return matchesApprovedAspects(proposed.aspects, detail.actual.aspects)
-    && matchesApprovedAspects(proposed.aspects, item.aspects) ? 'verified' : 'mismatch';
+    || !detail.actual.aspects || !item.aspects) return { status: 'unverified', differences: [] };
+  if (Object.keys(proposed.aspects).length === 0) return { status: 'mismatch', differences: [] };
+  const differences = [
+    ...differingApprovedAspects(proposed.aspects, 'listing', detail.actual),
+    ...differingApprovedAspects(proposed.aspects, 'inventory', item),
+  ];
+  return { status: differences.length === 0 ? 'verified' : 'mismatch', differences };
 }
 
 export function classifyCreateOutcome(input: {
@@ -785,17 +816,22 @@ export function classifyCreateOutcome(input: {
     }
     if (!approval) return outcome(workspace, 'observed'); // Blocks residue cleanup.
     const { manifest } = approval.derived;
-    const specificsStatus = verifyCreatedSpecifics(workspace, manifest);
+    const { status: specificsStatus, differences } = verifyCreatedSpecifics(workspace, manifest);
     const description = workspace.ebayDetail?.actual.content.descriptionHtml;
     const sameDescription = description?.replace(/\r\n?/gu, '\n') === manifest.proposed.description.replace(/\r\n?/gu, '\n');
     const result = outcome(workspace, specificsStatus === 'verified' && sameDescription ? 'observed' : 'unverified');
     return Object.freeze({
       ...result,
       specificsStatus,
+      specificsDifferences: Object.freeze(differences),
+      descriptionMismatch: !sameDescription,
       observedDigest: sha256Digest({
         row: result.observedDigest, specificsStatus,
         observedAtUtc: workspace.evidence.detailObservedAtUtc,
         listing: workspace.ebayDetail?.actual.aspects ?? null,
+        listingIdentifiers: workspace.ebayDetail?.actual.identifiers ?? null,
+        catalogAspectNames: workspace.ebayDetail?.actual.catalogAspectNames ?? [],
+        inventoryIdentifiers: workspace.ebayDetail?.management.inventoryItem?.identifiers ?? null,
         inventory: workspace.ebayDetail?.management.inventoryItem?.aspects ?? null,
       }),
     });

@@ -29,7 +29,56 @@ function row(sku: string, available: number | null, listingId: string | null) {
   };
 }
 
+function activeRow(sku: string) {
+  return {
+    ...row(sku, 1, null), lifecycleStatus: 'active',
+    ebay: { sku, listingId: '147000000009', activeMatchCount: 1 },
+    audit: { verified: true, attentionReasons: [] },
+  };
+}
+
+function agingSignals(...skus: string[]) {
+  return {
+    oldestUnresolvedOrder: null, unresolvedFulfillments: [], repeatedPriceFailures: [], repeatedEndFailures: [],
+    unresolvedCreates: skus.map((sku) => ({
+      sku, jobId: sku, reservedAtUtc: new Date(NOW - 2 * 3_600_000).toISOString(),
+      latestCode: 'CREATE_SPECIFICS_MISMATCH' as const,
+    })),
+  };
+}
+
 describe('evaluateIncidentCandidates', () => {
+  it('distinguishes live listing verification from failed publication using the latest check', () => {
+    const signals = agingSignals('ACTIVE');
+    const review = (latestCode: 'CREATE_SPECIFICS_MISMATCH' | 'CREATE_SPECIFICS_UNVERIFIED'
+      | 'CREATE_DESCRIPTION_MISMATCH' | undefined) => evaluateIncidentCandidates({
+      snapshot: { observedAtUtc: FRESH, rows: [activeRow('ACTIVE')] },
+      signals: { ...signals, unresolvedCreates: [{ ...signals.unresolvedCreates[0]!, latestCode }] },
+      nowMs: NOW,
+    })[0]!;
+    expect(review('CREATE_SPECIFICS_MISMATCH').title).toContain('ACTIVE is live on eBay. Item specifics differ');
+    expect(review('CREATE_DESCRIPTION_MISMATCH').title).toContain('description differs');
+    expect(review('CREATE_SPECIFICS_UNVERIFIED').title).toContain('Verify item specifics');
+    expect(review(undefined).title).toContain('Verify the listing');
+    expect(review(undefined).detail).toContain('Do not publish again or clear the offer');
+  });
+
+  it('requires a fresh, unique exact active match to announce a live listing', () => {
+    const live = activeRow('ACTIVE');
+    for (const snapshot of [
+      { observedAtUtc: FRESH, rows: [live], refreshFailed: true },
+      { observedAtUtc: new Date(NOW - 6 * 60_000).toISOString(), rows: [live] },
+      { observedAtUtc: FRESH, rows: [live, live] },
+      { observedAtUtc: FRESH, rows: [{ ...live, lifecycleStatus: 'attention' }] },
+      { observedAtUtc: FRESH, rows: [{ ...live, audit: { verified: false, attentionReasons: [] } }] },
+      ...[{ sku: 'active' }, { activeMatchCount: 2 }, { listingId: null }, { restockOffer: {} }]
+        .map((overrides) => ({ observedAtUtc: FRESH, rows: [{ ...live, ebay: { ...live.ebay, ...overrides } }] })),
+    ]) {
+      expect(evaluateIncidentCandidates({ snapshot, signals: agingSignals('ACTIVE'), nowMs: NOW })[0]?.title)
+        .toBe('A publish for ACTIVE has been unresolved for over an hour');
+    }
+  });
+
   it('flags a zero-stock item whose eBay listing is still live as critical', () => {
     const candidates = evaluateIncidentCandidates({
       snapshot: { observedAtUtc: FRESH, rows: [row('LEICA-1', 0, '147000000001')] },
@@ -137,6 +186,49 @@ describe('runWatchdogOnce', () => {
     roots.push(root);
     return path.join(root, 'incidents.json');
   }
+
+  it('omits an intentional stop warning but keeps failed items from the partial run', async () => {
+    const stateFile = tempStateFile();
+    const run = (stopReason: string) => runWatchdogOnce({
+      stateFile, now: () => NOW,
+      getSnapshot: async () => ({ observedAtUtc: FRESH, rows: [] }),
+      getLedgerSignals: () => agingSignals(),
+      getPublishStatus: () => ({ state: 'stopped', stopReason, items: [
+        { sku: 'A', title: 'A', status: 'failed', reason: 'Preflight refused A: CREATE_IDENTITY_MISMATCH' },
+      ] }),
+      diagnose: async () => 'Preflight failed', openIssue: async () => null, learningsContext: () => '',
+    });
+    await run('Stopped by the operator.');
+    expect(getIncidents().map((item) => item.code)).toEqual(['PUBLISH_ITEM_BLOCKED']);
+    await run('Three consecutive preflight failures');
+    expect(getIncidents().map((item) => item.code)).toEqual(['PUBLISH_RUN_STOPPED', 'PUBLISH_ITEM_BLOCKED']);
+  });
+
+  it('keeps one warning per aging verification and retains other failures and the grouped issue', async () => {
+    const issues: Incident[] = [];
+    const reason = 'Live on eBay. Check item specifics (PRIVATE_FIELD) in Seller Hub.';
+    await runWatchdogOnce({
+      stateFile: tempStateFile(), now: () => NOW,
+      getSnapshot: async () => ({ observedAtUtc: FRESH, rows: [activeRow('A'), activeRow('B')] }),
+      getLedgerSignals: () => agingSignals('A', 'B'),
+      getPublishStatus: () => ({ state: 'finished', stopReason: null, items: [
+        { sku: 'A', title: 'A', status: 'failed', reason },
+        { sku: 'B', title: 'B', status: 'failed', reason: 'eBay may have published this item. Check Seller Hub.' },
+        { sku: 'C', title: 'C', status: 'failed', reason },
+        { sku: 'D', title: 'D', status: 'failed', reason: 'Preflight refused D: CREATE_IDENTITY_MISMATCH' },
+        { sku: 'A', title: 'A', status: 'failed', reason: 'Live on eBay. Check the description in Seller Hub.' },
+      ] }),
+      diagnose: async () => 'Verification pending',
+      openIssue: async (incident) => { issues.push(incident); return null; },
+      learningsContext: () => '',
+    });
+    expect(getIncidents().map((incident) => incident.sku)).toEqual(['A', 'B', 'C', 'D', 'A']);
+    expect(getIncidents()[2]!.title).toContain('C — Live on eBay. Check item specifics');
+    expect(getIncidents()[3]!.title).toContain('could not publish');
+    expect(getIncidents()[4]!.title).toContain('Check the description');
+    expect(issues[0]!.title).toContain('2 items');
+    expect(JSON.stringify([issues, getIncidents()])).not.toContain('PRIVATE_FIELD');
+  });
 
   it('requires oversell exposure to persist across two sightings, then diagnoses and escalates', async () => {
     const stateFile = tempStateFile();
@@ -518,6 +610,15 @@ describe('PRICE_SYNC_REJECTED (L87)', () => {
 });
 
 describe('PUBLISH_ITEM_BLOCKED (self-healing publish path)', () => {
+  it('asks for verification without suggesting another publish for possible or confirmed listings', () => {
+    const blocks = publishBlockCandidates([
+      { sku: 'A', status: 'failed', reason: 'Live on eBay. Check the description in Seller Hub.' },
+      { sku: 'B', status: 'failed', reason: 'eBay may have published this item. Check Seller Hub.' },
+    ]);
+    expect(blocks[0]!.title).toContain('Live on eBay. Check the description');
+    expect(blocks[1]!.title).toContain('Verify the listing');
+    expect(JSON.stringify(blocks)).not.toMatch(/could not publish|next run publishes/);
+  });
   it('groups items by root cause and ignores published ones', () => {
     const candidates = publishBlockCandidates([
       { sku: 'A-1', status: 'published' },

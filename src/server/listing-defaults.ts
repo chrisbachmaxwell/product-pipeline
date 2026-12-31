@@ -1,4 +1,5 @@
 import { buildListingEditorMetadata } from './listing-editor-metadata.js';
+import { isViewfinderCategory, m645Subject } from './camera-title-facts.js';
 import { conditionFromTags, deriveCondition } from '../shared/condition-tags.js';
 
 export { conditionFromTags } from '../shared/condition-tags.js';
@@ -97,7 +98,12 @@ export function createListingDefaultsReader(dependencies: Readonly<{
       } else {
         try {
           const result = await searchCategories(query);
-          const top = result.categories[0];
+          // The kit accessory can rank above the camera, or vice versa.
+          // Use only a matching leaf supplied by eBay for these titles.
+          const subject = m645Subject(query);
+          const top = subject ? result.categories.find(category => category.leaf
+            && (subject === 'finder' ? isViewfinderCategory(category.name) : category.id === '15230'))
+            : result.categories[0];
           if (top) {
             categoryId = top.id;
             categoryName = top.name;

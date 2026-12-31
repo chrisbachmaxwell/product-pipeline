@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createMigrationStore,
   deriveScopeKey,
@@ -25,6 +25,7 @@ import {
   type MigrationStore,
 } from '../index.js';
 import { initializeSchema } from '../schema.js';
+import { readIncidentLedgerSignalsReadOnly } from '../projection.js';
 
 const PRODUCTION_SCOPE: IntegrationScope = {
   shopifyStoreDomain: 'usedcameragear.myshopify.com',
@@ -70,7 +71,7 @@ function at(offsetMinutes: number): string {
 }
 
 /** One production store holding one unresolved (reconciliation_required) create job. */
-function seedUnresolvedCreate(): SeededCreate {
+function seedUnresolvedCreate(jobId = 'job:create-unpublished'): SeededCreate {
   tick = 0;
   const databasePath = temporaryStorePath();
   const store = createMigrationStore({
@@ -134,7 +135,7 @@ function seedUnresolvedCreate(): SeededCreate {
     audit: { eventId: 'approval:create', occurredAtUtc: at(6) },
   });
   store.reserveExecutionJob({
-    jobId: 'job:create-unpublished',
+    jobId,
     approvalToken: 'create-ceremony-approval-token-001',
     intentKey: createIntentKey,
     responsibility: 'listingCreate',
@@ -146,7 +147,7 @@ function seedUnresolvedCreate(): SeededCreate {
     audit: { eventId: 'job:create:reserved', occurredAtUtc: at(7) },
   });
   store.markDispatchingOutcomeUnknown({
-    jobId: 'job:create-unpublished',
+    jobId,
     attemptId: 'attempt:create-unpublished',
     approvalToken: 'create-ceremony-approval-token-001',
     approvalEvidenceDigest: createManifestDigest,
@@ -155,7 +156,7 @@ function seedUnresolvedCreate(): SeededCreate {
     audit: { eventId: 'job:create:dispatching', occurredAtUtc: at(8) },
   });
   store.requirePostDispatchReconciliation({
-    jobId: 'job:create-unpublished',
+    jobId,
     attemptId: 'attempt:create-unpublished',
     occurredAtUtc: at(9),
     evidenceDigest: createManifestDigest,
@@ -270,6 +271,46 @@ function recordRemovalRun(seeded: SeededCreate, input: {
 }
 
 describe('schema v5 listing-create recovery slice', () => {
+  it('projects only the latest allowlisted check for this exact unresolved create', () => {
+    const jobId = 'listing-create-job:11111111-1111-1111-1111-111111111111';
+    const seeded = seedUnresolvedCreate(jobId);
+    const { store, databasePath, skuIdentityKey, createManifestDigest } = seeded;
+    const read = () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(20)));
+      try {
+        return readIncidentLedgerSignalsReadOnly({ databasePath, sinceUtc: at(0) })?.unresolvedCreates;
+      } finally {
+        clock.mockRestore();
+      }
+    };
+    const pending = { sku: 'CAN2470-U400', jobId, reservedAtUtc: at(7) };
+    const check = (minute: number, code: string, manifest = createManifestDigest) => {
+      const resultDigest = digest(`result:${minute}`);
+      store.recordReconciliationRun({
+        runId: `check:${minute}`, responsibility: 'listingCreate', targetIdentityKey: skuIdentityKey,
+        mode: 'production_canary', status: 'passed', sourceSnapshotDigest: manifest,
+        targetSnapshotDigest: digest(`target:${minute}`), resultDigest, authoritative: false,
+        authorityEvidenceDigest: digest('authority'), externalWritesObserved: 0,
+        startedAtUtc: at(minute), completedAtUtc: at(minute + 2),
+        exceptions: [{
+          exceptionId: `exception:${minute}`, severity: 'critical', code,
+          subjectIdentityKey: skuIdentityKey, detailsDigest: resultDigest,
+        }],
+        audit: { eventId: `check:${minute}`, occurredAtUtc: at(minute + 2) },
+      });
+    };
+    check(7, 'CREATE_SPECIFICS_UNVERIFIED'); // Before dispatch.
+    expect(read()).toEqual([pending]);
+    check(10, 'CREATE_SPECIFICS_MISMATCH');
+    check(12, 'CREATE_DESCRIPTION_MISMATCH', digest('different-draft'));
+    expect(read()).toEqual([{ ...pending, latestCode: 'CREATE_SPECIFICS_MISMATCH' }]);
+    check(14, 'CREATE_DESCRIPTION_MISMATCH');
+    expect(read()).toEqual([{ ...pending, latestCode: 'CREATE_DESCRIPTION_MISMATCH' }]);
+    check(16, 'UNRECOGNIZED_PROVIDER_TEXT');
+    check(21, 'CREATE_DESCRIPTION_MISMATCH'); // Future-dated evidence.
+    expect(read()).toEqual([pending]);
+  });
+
   it('finds only an unresolved production recovery attempt for the exact SKU', () => {
     const seeded = seedUnresolvedCreate();
     seedRecoveryCeremony(seeded, {

@@ -31,6 +31,9 @@ function principal(kind: ApiPrincipal['kind']): ApiPrincipal {
 
 function harness(options: {
   kind: ApiPrincipal['kind'];
+  session?: ApiPrincipal;
+  beforeStep?: (command: string) => Promise<void>;
+  pause?: (ms: number) => Promise<void>;
   armed?: boolean;
   review?: string[];
   changes?: boolean;
@@ -44,7 +47,7 @@ function harness(options: {
   const saves: string[] = [];
   const app = express();
   app.use((req, _res, next) => {
-    (req as Request & { apiPrincipal?: ApiPrincipal }).apiPrincipal = principal(options.kind);
+    (req as Request & { apiPrincipal?: ApiPrincipal }).apiPrincipal = options.session ?? principal(options.kind);
     next();
   });
   app.use('/api', writerQuarantineMiddleware);
@@ -85,6 +88,7 @@ function harness(options: {
     latestRevisionDigest: () => REVISION,
     runStep: async (argv) => {
       calls.push([...argv]);
+      await options.beforeStep?.(argv[1]);
       if (argv[1] === 'reconcile') {
         return { json: options.reconcile?.(argv.includes('--accept-absent'), argv[argv.indexOf('--sku') + 1]!) ?? null };
       }
@@ -94,7 +98,7 @@ function harness(options: {
       return { json: options.dispatchJson
         ?? { status: 'created-and-reconciled', specificsStatus: 'verified', listingId: '147000000001' } };
     },
-    sleep: async () => undefined,
+    sleep: options.pause ?? (async () => undefined),
   }));
   return { app, calls, saves };
 }
@@ -209,6 +213,109 @@ describe('listing publish-all route', () => {
     expect((await request(h.app, 'POST', {})).status).toBe(403);
     expect((await request(h.app, 'GET')).status).toBe(403);
     expect(h.calls).toHaveLength(0);
+  });
+
+  it('stops the exact running batch after its in-flight check and never dispatches the next step', async () => {
+    armEnv();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let checking!: () => void;
+    const inFlight = new Promise<void>((resolve) => { checking = resolve; });
+    const h = harness({
+      kind: 'shopify_session', skus: ['CANON-1', 'NIKON-2'],
+      beforeStep: async (command) => {
+        if (command === 'preflight-create') { checking(); await gate; }
+      },
+    });
+    const started = await request(h.app, 'POST', {});
+    const body = { stopRun: started.body.startedAtUtc, verifyPrevious: [] };
+    try {
+      expect(started.status).toBe(202);
+      await inFlight;
+      const stale = await request(h.app, 'POST', { ...body, stopRun: '2001-01-01T00:00:00.000Z' });
+      expect(stale.status).toBe(409);
+      expect(stale.body.code).toBe('PUBLISH_RUN_CHANGED');
+      expect(getPublishAllStatus().stopRequested).toBe(false);
+      const stop = await request(h.app, 'POST', body);
+      expect(stop.status).toBe(202);
+      expect(stop.body).toMatchObject({ state: 'running', startedAtUtc: body.stopRun, stopRequested: true });
+      expect(tryAcquirePublishLock()).toBe(false);
+    } finally {
+      release();
+      await waitForFinish();
+    }
+    expect(getPublishAllStatus().state).toBe('stopped');
+    expect((await request(h.app, 'POST', body)).status).toBe(409);
+    expect(h.calls.map(argv => argv[1])).toEqual(['preflight-create']);
+    expect(tryAcquirePublishLock()).toBe(true);
+  });
+
+  it.each(['pause', 'dispatch'])('stops during %s without abandoning a receipt or starting the next listing', async phase => {
+    armVerification();
+    let blocked!: () => void;
+    const ready = new Promise<void>(resolve => { blocked = resolve; });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const receipt = { jobId: OPEN.jobId, attemptId: OPEN.attemptId, listingId: '147000000001', offerId: '45123' };
+    const h = harness({
+      kind: 'shopify_session', skus: ['ONE', 'TWO'],
+      pause: async ms => { if (phase === 'pause' && ms === 40_000) { blocked(); await gate; } },
+      beforeStep: async command => { if (phase === 'dispatch' && command === 'dispatch-create') { blocked(); await gate; } },
+      dispatchJson: { ...receipt, status: 'dispatched-unresolved', specificsStatus: 'unverified' },
+      reconcile: () => ({ ...receipt, command: 'reconcile', action: 'create', externalWritesPerformed: 0,
+        status: 'reconciled', resolution: 'resolved_existing', specificsStatus: 'verified' }),
+    });
+    const started = await request(h.app, 'POST', {});
+    await ready;
+    try {
+      const stop = await request(h.app, 'POST', { stopRun: started.body.startedAtUtc, verifyPrevious: [] });
+      expect(stop.status).toBe(202);
+      if (phase === 'pause') {
+        await waitForFinish();
+        expect(getPublishAllStatus().state).toBe('stopped');
+      }
+    } finally {
+      finish();
+      await waitForFinish();
+    }
+    expect(getPublishAllStatus()).toMatchObject({
+      state: 'stopped', stopReason: 'Stopped by the operator.', currentSku: null, stopRequested: false,
+    });
+    expect(h.calls.map(args => args[1])).toEqual(phase === 'pause'
+      ? ['preflight-create'] : ['preflight-create', 'dispatch-create', 'reconcile']);
+    expect(getPublishAllStatus().items).toHaveLength(phase === 'pause' ? 0 : 1);
+  });
+
+  it('rejects malformed stop requests, extra keys and alternate paths without starting a batch', async () => {
+    armEnv();
+    const h = harness({ kind: 'shopify_session' });
+    const stopRun = new Date().toISOString();
+    for (const body of [
+      { stopRun }, { stopRun, verifyPrevious: true }, { stopRun, verifyPrevious: [], unexpected: true },
+      { stopRun, verifyPrevious: [{ sku: 'CANON-1', approval: 'a'.repeat(64) }] },
+      { stopRun: 'bad-date', verifyPrevious: [] }, { stopRun: null, verifyPrevious: [] },
+      { stoprun: stopRun }, { verifyPrevious: [] }, [],
+    ]) {
+      expect((await request(h.app, 'POST', body)).status).toBe(400);
+    }
+    for (const path of ['?stop=1', '/stop', '/']) {
+      expect((await request(h.app, 'POST', { stopRun, verifyPrevious: [] }, path)).status).toBe(423);
+    }
+    expect(h.calls).toEqual([]);
+    expect(h.saves).toEqual([]);
+  });
+
+  it('requires an authenticated actor from the exact Shopify store to stop a batch', async () => {
+    const staff = principal('shopify_session');
+    for (const session of [
+      principal('operator_api_key'), { ...staff, actorId: 'shopify-user:456' },
+      { ...staff, shopifyStoreDomain: 'other.myshopify.com' },
+    ]) {
+      const h = harness({ kind: session.kind, session });
+      const result = await request(h.app, 'POST', { stopRun: new Date().toISOString(), verifyPrevious: [] });
+      expect(result.status).toBe(403);
+      expect(h.calls).toEqual([]);
+    }
   });
 
   it('refuses when publish argv is not armed', async () => {

@@ -4,6 +4,7 @@ import { apiPrincipal } from '../middleware/auth.js';
 import {
   getPublishAllStatus,
   MAX_ITEMS,
+  requestPublishAllStop,
   reviewPriorAttempts,
   startPublishAllRun,
   type PublishAllDependencies,
@@ -43,8 +44,8 @@ export function createListingPublishAllRouter(
       res.status(403).json({ error: 'Requires a signed-in Shopify session' });
       return;
     }
+    res.set('Cache-Control', 'no-store');
     if (req.query.review === 'prior') {
-      res.set('Cache-Control', 'no-store');
       if (principal.subject === null || principal.actorId !== `shopify-user:${principal.subject}`) {
         res.status(403).json({ error: 'Verification requires a signed-in Shopify session' });
         return;
@@ -69,6 +70,34 @@ export function createListingPublishAllRouter(
     if (principal?.kind !== 'shopify_session' || principal.shopifyStoreDomain !== EXACT_STORE
       || principal.subject === null || principal.actorId !== `shopify-user:${principal.subject}`) {
       res.status(403).json({ error: 'Publishing requires a signed-in Shopify session' });
+      return;
+    }
+    const keys = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? Object.keys(req.body) : null;
+    // A stale tab cannot stop a later batch. The empty approval array is
+    // deliberately invalid for starting a batch, even on pre-stop releases.
+    if (keys?.includes('stopRun')) {
+      const startedAt = req.body?.stopRun;
+      if (keys.length !== 2 || !keys.includes('verifyPrevious')
+        || !Array.isArray(req.body.verifyPrevious) || req.body.verifyPrevious.length !== 0
+        || typeof startedAt !== 'string'
+        || startedAt.length !== 24 || !Number.isFinite(Date.parse(startedAt))
+        || new Date(startedAt).toISOString() !== startedAt) {
+        res.status(400).json({ error: 'Select the current publish run.', code: 'PUBLISH_STOP_INVALID' });
+        return;
+      }
+      if (!requestPublishAllStop(startedAt)) {
+        res.status(409).json({
+          error: 'That publish run has ended or changed. Check the current progress.',
+          code: 'PUBLISH_RUN_CHANGED',
+        });
+        return;
+      }
+      res.status(202).json({ schemaVersion: 1, ...getPublishAllStatus() });
+      return;
+    }
+    if (!keys || keys.length > 1 || (keys.length === 1 && keys[0] !== 'verifyPrevious')) {
+      res.status(400).json({ error: 'Invalid publish request.', code: 'PUBLISH_REQUEST_INVALID' });
       return;
     }
     if (!armedCheck()) {
