@@ -346,6 +346,11 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Stop the operator's running Publish All batch
+
+The current runner has no cancellation endpoint. Redeploy the unchanged application to stop the in-memory queue. Any already submitted item requires normal verification before retrying. Closing the browser does not stop a server-side run.
+
+
 ### 2026-12-31: Restore required camera and lens specifics for Publish All
 
 Six warnings covered 14 drafts without a reviewed model match. Shared draft preparation now recognizes camera body designations and cinema types, lens ranges and mounts, and explicit lens specifications in Shopify's structured lists. A verified barcode distinguishes the original Sigma 30mm EX Nikon F edition. Catalog checks, manual overrides, complete category validation and saved-listing verification remain in place. Tests cover the affected product families, conflicting evidence and saved revisions on both publish paths. See [how to review skipped drafts](docs/PHOTO_SPECIFICS.md#when-publish-all-reports-missing-specifics).
