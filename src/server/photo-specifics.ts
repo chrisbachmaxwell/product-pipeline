@@ -171,21 +171,35 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
   return { facts, review };
 }
 
-// For products outside the reviewed catalog only use directly stated facts.
-// In particular a maker's name is not evidence of a focus mechanism.
+// For products outside the reviewed catalog only use title facts and the
+// conservative lens conventions eBay requires (L69, L73, L160). A maker's
+// name alone is not evidence of a focus mechanism.
+const MANUAL_FOCUS_MAKERS = /\b(?:zeiss|voigtl(?:a|ä)nder|samyang|rokinon|laowa|mitakon)\b/i;
 function titleFacts(input: PhotoInput): Specifics {
   const { title, categoryId } = input;
   if (categoryId === '3323') {
-    const facts = deriveLensAspects(title);
+    // The lens leaf category already establishes a lens, so a store title
+    // such as "Sigma 24-70mm f/2.8 DG DN Art for Sony E" need not say "Lens".
+    // Camera and kit titles still derive nothing.
+    const facts = deriveLensAspects(/\blens\b/i.test(title) ? title : title + ' Lens');
+    if (!Object.keys(facts).length) return facts;
     delete facts['Focus Type'];
     if (/\bmanual focus\b|\bMF\b/i.test(title)) facts['Focus Type'] = ['Manual'];
     else if (/\bauto(?:matic)?[ -]?focus\b|\bAF\b/i.test(title)) facts['Focus Type'] = ['Auto'];
+    else if (/\bLeica M\b/i.test(title)) facts['Focus Type'] = ['Manual'];
+    // Makers that sell both manual and autofocus lenses need a marker.
+    else if (!MANUAL_FOCUS_MAKERS.test(title)) facts['Focus Type'] = ['Auto & Manual'];
+    // An explicit type word wins. Otherwise a stated focal range is a zoom
+    // and a single focal length maps by convention (deriveLensAspects).
     const types = ['Macro', 'Fisheye', 'Zoom', 'Wide Angle', 'Telephoto', 'Standard']
       .filter(t => new RegExp('\\b' + t + '\\b', 'i').test(title));
     if (types.length === 1) facts.Type = types;
-    else delete facts.Type;
-    const mounts = mountPatterns.filter(([pattern]) => pattern.test(title));
-    if (mounts.length !== 1 || !facts.Mount) delete facts.Mount;
+    else if (types.length > 1) delete facts.Type;
+    // Keep the derived mount unless the title also names a different one.
+    const mounts = [...new Set(mountPatterns.filter(([pattern]) => pattern.test(title)).map(([, m]) => m))];
+    if (facts.Mount) {
+      if (mounts.some(m => !key(facts.Mount![0]!).startsWith(key(m)))) delete facts.Mount;
+    } else if (mounts.length === 1) facts.Mount = [mounts[0]!];
     return facts;
   }
   if (categoryId === '31388' || categoryId === '15230') {
