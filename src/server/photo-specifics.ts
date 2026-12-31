@@ -1,6 +1,7 @@
 import { deriveLensAspects } from './camera-aspect-derivation.js';
 import { filterCategoryAspects, type EbayCategorySchema } from './filter-category-aspects.js';
-import { cameraTitleFacts } from './camera-title-facts.js';
+import { cameraTitleFacts, m645Subject } from './camera-title-facts.js';
+import { accessorySourceFacts, PHOTO_DEVICE_CATEGORIES } from './accessory-source-facts.js';
 import { lensMounts, lensSourceFacts } from './lens-source-facts.js';
 import { PHOTO_MODELS, type PhotoModel } from './photo-model-data.js';
 
@@ -174,8 +175,12 @@ export function unitSpecifics(input: Pick<PhotoInput, 'title' | 'descriptionHtml
 // A separate draft title may confirm or contradict the source, never supply
 // new product facts on its own.
 function sourceFacts(input: PhotoInput, rows: string[], schema: EbayCategorySchema | null, review: string[]): Specifics {
+  // Accessories (incident #320) use only labeled rows, the store's part
+  // number and the title's own product noun. Never a camera or lens parser.
+  const accessory = !PHOTO_DEVICE_CATEGORIES.includes(input.categoryId) && !m645Subject(input.title);
   const derive = (title: string, features: string[]) => input.categoryId === '3323'
     ? lensSourceFacts(title, features, review)
+    : accessory ? accessorySourceFacts({ ...input, title }, rows, schema)
     : cameraTitleFacts(title, input.categoryId, schema, input.brand, features, input.categoryName);
   const facts = derive(input.title, rows);
   if (input.draftTitle && input.draftTitle !== input.title) {
