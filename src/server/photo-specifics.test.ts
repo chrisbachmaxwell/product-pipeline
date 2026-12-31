@@ -133,3 +133,53 @@ describe('manufacturer and unit evidence', () => {
     expect(preparePhotoSpecifics(camera, null).review.length).toBeGreaterThan(0);
   });
 });
+
+// Incident #310: Publish All skipped two lenses outside the reviewed catalog
+// with "Required by eBay: Type, Focus Type, Mount." although their titles
+// state all three. The title facts must reach the draft; ambiguous titles
+// must still stop.
+describe('lens titles outside the reviewed catalog (incident #310)', () => {
+  const lensRules = (): EbayCategorySchema => ({
+    available: true, categoryId: '3323',
+    aspects: ['Brand', 'Focal Length', 'Type', 'Focus Type', 'Maximum Aperture', 'Mount', 'MPN', 'Model'].map(name => ({
+      name, required: !['MPN', 'Model'].includes(name), usage: 'RECOMMENDED', mode: 'FREE_TEXT',
+      cardinality: 'SINGLE', values: [],
+    })),
+  });
+  const lens = (title: string, brand: string) => preparePhotoSpecifics(
+    { ...gear('UNLISTED1', title, '3323', brand), mpn: null }, lensRules());
+
+  it.each([
+    ['Fujifilm XF 18-55mm f/2.8-4 R LM OIS Lens (#509) *USED*', 'Fujifilm', 'Fujifilm X', 'Zoom', 'Auto'],
+    ['Fujifilm GF 32-64mm f/4 R LM WR Lens', 'Fujifilm', 'Fujifilm G', 'Zoom', 'Auto'],
+    ['Nikon AF-S NIKKOR 24-120mm f/4G ED VR Lens', 'Nikon', 'Nikon F', 'Zoom', 'Auto'],
+    ['Canon EF-S 18-135mm f/3.5-5.6 IS STM Lens', 'Canon', 'Canon EF-S', 'Zoom', 'Auto'],
+    ['Sigma 24-70mm f/2.8 DG DN Art Lens for L-Mount', 'Sigma', 'Leica L', 'Zoom', undefined],
+    ['Leica M 50mm f/2 Summicron Manual Focus Lens', 'Leica', 'Leica M', undefined, 'Manual'],
+    ['Canon EF 70-200mm f/4L USM Telephoto Zoom Lens', 'Canon', 'Canon EF', 'Zoom', 'Auto'],
+  ])('derives the stated specifics from %s', (title, brand, mount, type, focus) => {
+    const result = lens(title, brand);
+    expect(result.aspects.Mount).toEqual([mount]);
+    expect(result.aspects.Type).toEqual(type ? [type] : undefined);
+    expect(result.aspects['Focus Type']).toEqual(focus ? [focus] : undefined);
+    if (type && focus) {
+      expect(result.review).toEqual([]);
+      expect(result.additions).toMatchObject({ Mount: [mount], Type: [type], 'Focus Type': [focus] });
+    } else {
+      expect(result.review.join(' ')).toMatch(/^Required by eBay: /);
+    }
+  });
+
+  it('still refuses to guess an unstated or ambiguous mount, type or focus mechanism', () => {
+    const adapted = lens('Canon EF 50mm f/1.8 Lens with Sony E Adapter', 'Canon');
+    expect(adapted.aspects).not.toHaveProperty('Mount');
+    const prime = lens('Fujifilm XF 35mm f/2 R WR Lens', 'Fujifilm');
+    expect(prime.aspects.Mount).toEqual(['Fujifilm X']);
+    for (const name of ['Type', 'Focus Type']) expect(prime.aspects).not.toHaveProperty(name);
+    expect(prime.review).toEqual(['Required by eBay: Type, Focus Type.']);
+    const stabilized = lens('Canon EF 75-300mm f/4-5.6 IS Lens', 'Canon');
+    expect(stabilized.aspects).not.toHaveProperty('Focus Type');
+    const macroZoom = lens('Sigma 70-300mm f/4-5.6 Macro Zoom Lens', 'Sigma');
+    expect(macroZoom.aspects).not.toHaveProperty('Type');
+  });
+});

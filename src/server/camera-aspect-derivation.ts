@@ -25,9 +25,23 @@ const MOUNTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bFujifilm GF\b|\bFuji GF\b|\bGF\s?\d/i, 'Fujifilm G'],
   [/\bFujifilm XF?\b|\bFuji XF?\b|\bXF\s?\d/i, 'Fujifilm X'],
   [/\bmicro four thirds\b|\bMFT\b|\bM4\/3\b/i, 'Micro Four Thirds'],
+  [/\bLeica L\b|\bL[- ]mount\b/i, 'Leica L'],
   [/\bLeica M\b/i, 'Leica M'],
   [/\bPentax K\b/i, 'Pentax K'],
 ];
+
+/**
+ * Every distinct mount the title names, using the same table as
+ * deriveLensAspects. A sub-mount (EF-S, RF-S, EF-M) absorbs its parent
+ * token, so "EF-S" is one mount, while "EF lens with Sony E adapter" is two
+ * and callers must treat it as ambiguous.
+ */
+export function lensMountsInTitle(rawTitle: string | null | undefined): string[] {
+  if (typeof rawTitle !== 'string') return [];
+  const title = rawTitle.slice(0, 200);
+  const found = [...new Set(MOUNTS.filter(([pattern]) => pattern.test(title)).map(([, mount]) => mount))];
+  return found.filter((mount) => !found.some((other) => other !== mount && other.startsWith(mount + '-')));
+}
 
 export function deriveLensAspects(rawTitle: string | null | undefined): Record<string, string[]> {
   if (typeof rawTitle !== 'string') return {};

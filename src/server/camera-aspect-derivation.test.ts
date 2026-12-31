@@ -90,3 +90,13 @@ describe('camera Model/Type derivation (2026-09-23)', () => {
     expect(deriveCameraAspects(null)).toEqual({});
   });
 });
+
+describe('lensMountsInTitle', () => {
+  it('collapses a sub-mount into one mount and reports every distinct mount', async () => {
+    const { lensMountsInTitle } = await import('./camera-aspect-derivation.js');
+    expect(lensMountsInTitle('Canon EF-S 10-18mm Lens')).toEqual(['Canon EF-S']);
+    expect(lensMountsInTitle('Sigma 24-70mm for L-Mount Lens')).toEqual(['Leica L']);
+    expect(lensMountsInTitle('Canon EF 50mm Lens with Sony E Adapter').sort()).toEqual(['Canon EF', 'Sony E']);
+    expect(lensMountsInTitle('Generic 50mm Lens')).toEqual([]);
+  });
+});

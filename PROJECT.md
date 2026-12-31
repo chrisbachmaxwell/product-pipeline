@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2026-12-31: Keep the lens mount, zoom type and autofocus that a title states (incident #310)
+
+Publish All skipped two lenses with "Required by eBay: Type, Focus Type, Mount." The new-listing review was discarding these values even though the titles stated them. Mounts that only the title deriver recognized were dropped: Fujifilm XF/GF, Nikon AF-S, Leica M/L, Pentax K and Canon FD. Focal ranges and autofocus motor codes were ignored. The review now keeps a mount when the title names exactly one. A stated range becomes Zoom, and USM/STM/HSM/LM-style motor codes count as autofocus. Ambiguous titles still stop. So do stabilizer-only codes and unstated values. There is still no AI fallback or default value. Regression tests are in `src/server/photo-specifics.test.ts` and `src/server/camera-aspect-derivation.test.ts`. No provider calls were made and no ceremony changed. See Brain L160.
+
 ### 2026-12-30: Use exact ShipStation shipping names for new eBay orders
 
 The [order importer](docs/ORDER_IMPORT.md) sets the Shopify shipping title and code to `2 Day Air`, `3 Day Ground` or `next day air` for matching services. The operator included ordinary UPS Ground in the three-day rule. Matching free USD shipments get a zero-priced line. Additional details retain the original service. The import tests cover carrier conflicts, exact casing, discounts, free delivery, payment and duplicate protection. No existing orders are rewritten.

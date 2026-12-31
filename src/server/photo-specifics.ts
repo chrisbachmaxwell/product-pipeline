@@ -1,4 +1,4 @@
-import { deriveCameraAspects, deriveLensAspects } from './camera-aspect-derivation.js';
+import { deriveCameraAspects, deriveLensAspects, lensMountsInTitle } from './camera-aspect-derivation.js';
 import { filterCategoryAspects, type EbayCategorySchema } from './filter-category-aspects.js';
 import { PHOTO_MODELS, type PhotoModel } from './photo-model-data.js';
 
@@ -40,6 +40,8 @@ const mountPatterns: [RegExp, string][] = [
   [/\b(?:fuji(?:film)? x|x[- ]mount)\b/i, 'Fujifilm X'],
   [/\b(?:micro four thirds|mft|m4\/3)\b/i, 'Micro Four Thirds'],
 ];
+
+const AF_MOTOR = /\b(?:USM|STM|HSM|(?:DD)?SSM|SAM|SWM|USD|HLD|LM|XD|AF-[SPD])\b/;
 
 function titleMatches(model: PhotoModel, title: string): boolean {
   const text = title.replace(/\(#\w+\)|\*[^*]*\*/g, ' ').replace(/[–—]/g, '-');
@@ -178,14 +180,26 @@ function titleFacts(input: PhotoInput): Specifics {
   if (categoryId === '3323') {
     const facts = deriveLensAspects(title);
     delete facts['Focus Type'];
+    // An autofocus motor designation (USM, STM, HSM, LM, ...) states the
+    // focus mechanism as plainly as "AF" does. Stabilizer codes (IS, VR,
+    // OIS) do not (L69), and a maker's name alone never does.
     if (/\bmanual focus\b|\bMF\b/i.test(title)) facts['Focus Type'] = ['Manual'];
-    else if (/\bauto(?:matic)?[ -]?focus\b|\bAF\b/i.test(title)) facts['Focus Type'] = ['Auto'];
+    else if (/\bauto(?:matic)?[ -]?focus\b|\bAF\b/i.test(title) || AF_MOTOR.test(title)) facts['Focus Type'] = ['Auto'];
     const types = ['Macro', 'Fisheye', 'Zoom', 'Wide Angle', 'Telephoto', 'Standard']
       .filter(t => new RegExp('\\b' + t + '\\b', 'i').test(title));
+    // A stated focal range (18-55mm) is a zoom lens by definition. Words
+    // that only describe the range (telephoto, wide angle) don't conflict.
+    const range = facts['Focal Length']?.[0]?.includes('-') === true;
     if (types.length === 1) facts.Type = types;
+    else if (range && types.every(t => ['Zoom', 'Telephoto', 'Wide Angle', 'Standard'].includes(t))) facts.Type = ['Zoom'];
     else delete facts.Type;
-    const mounts = mountPatterns.filter(([pattern]) => pattern.test(title));
-    if (mounts.length !== 1 || !facts.Mount) delete facts.Mount;
+    // Keep the mount only when the title names exactly one. Both tables
+    // must agree, but a mount only the deriver knows (Fujifilm XF, Nikon
+    // AF-S, Leica M) is still stated by the title (incident #310).
+    const named = lensMountsInTitle(title);
+    const sameFamily = (mount: string, other: string) => key(mount) === key(other) || mount.startsWith(other + '-');
+    if (named.length !== 1 || facts.Mount?.[0] !== named[0]
+      || mountPatterns.some(([pattern, mount]) => pattern.test(title) && !sameFamily(named[0]!, mount))) delete facts.Mount;
     return facts;
   }
   if (categoryId === '31388' || categoryId === '15230') {
