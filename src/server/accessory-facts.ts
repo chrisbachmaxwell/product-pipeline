@@ -70,6 +70,13 @@ const accessories: Accessory[] = [
   },
 ];
 
+/**
+ * Shopify carries the five-inch accessory kit's part number on a product
+ * titled as the Ninja V monitor. Only the operator can correct that store
+ * record (incident #324), so the watchdog treats this skip as operator data.
+ */
+export const ATOMOS_KIT_CONFLICT = 'Check the Atomos item. The title says Ninja V monitor but ATOMACCKT4 identifies an accessory kit.';
+
 const clean = (title: string) => title.replace(/\(#[\w-]+\)|\*(?:used|display|open box)\*/gi, ' ')
   .replace(/[–—‑]/g, '-').replace(/\s+/g, ' ').trim();
 const match = (title: string) => accessories.find(a => a.subject.test(clean(title)));
@@ -93,7 +100,7 @@ export function accessoryFacts(input: PhotoInput, rows: string[], schema: EbayCa
     || (item.mpn && ((!input.mpn && !input.upc) || (input.mpn && !partMatches(input.mpn)) || conflicts('mpn', partMatches)))
     || (item.upc && ((input.upc && !sameBarcode(input.upc)) || conflicts('upc', sameBarcode) || conflicts('ean', sameBarcode)))) {
     review.push(item.mpn === 'ATOMNJAV01' && input.mpn === 'ATOMACCKT4'
-      ? 'Check the Atomos item. The title says Ninja V monitor but ATOMACCKT4 identifies an accessory kit.'
+      ? ATOMOS_KIT_CONFLICT
       : 'Check the accessory title, brand and identifiers against Shopify.');
     return facts;
   }

@@ -19,7 +19,7 @@ import path from 'node:path';
 import { info, warn } from '../utils/logger.js';
 import { sendIncidentEmail } from './incident-email.js';
 import { MAX_LIVE_LISTING_SNAPSHOT_AGE_MS } from './live-listing-catalog.js';
-import { getPublishAllStatus, OPERATOR_DATA_SKIP_REASONS } from './publish-all.js';
+import { getPublishAllStatus, isOperatorDataSkip } from './publish-all.js';
 import { lastOrderImportFailure } from './order-import-trigger.js';
 import {
   readIncidentLedgerSignalsFromArgv,
@@ -166,7 +166,7 @@ export function publishBlockCandidates(
     groups.set(reasonClass, group);
   }
   return [...groups.entries()].map(([reasonClass, group]) => {
-    const operatorOnly = group.every((entry) => OPERATOR_DATA_SKIP_REASONS.includes(entry.reason));
+    const operatorOnly = group.every((entry) => isOperatorDataSkip(entry.reason));
     const subject = group.length === 1 ? group[0]!.sku : `${group.length} items`;
     const verification = verificationSummary(reasonClass);
     const check = verification?.startsWith('Live on eBay.') ? verification : 'Verify the listing';
