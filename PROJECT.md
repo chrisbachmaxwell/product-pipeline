@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2027-01-01: Name the differing item specifics in live-listing incident issues (#326)
+
+Incident #326 reported 9 live eBay listings whose post-create check found different item specifics. The publish run had recorded which fixed fields differed, for example `Focal Length catalog differs on listing`. The watchdog grouped the warnings and then dropped that note, so neither the issue nor its diagnosis could name the field. Each SKU line in the issue now keeps the note. It is first checked against the exact grammar `publishVerificationNote` produces: at most three allowlisted labels, fixed reasons and fixed sources. If a group has more than eight SKUs, the issue now says how many are not shown. The incident id is unchanged, so an existing open issue is still reused. Verification itself is unchanged: a live listing with incomplete or different specifics stays unresolved, is never cleaned up and is never republished (L158, L161). Regression tests are in `src/server/incident-watchdog.test.ts`. Checks: `npx tsc --noEmit` is clean. `npx vitest run` has 1861 passing tests and 9 failures, all in the known-environmental `src/credential-admin` (L6). No provider calls.
+
 ### 2026-12-31 — Prepare accessory and lens specifics before Publish All
 
 The stopped batch exposed missing accessory types, models and microphone form factors. Draft preparation now checks reviewed Canon, DJI, Atomos and Sigma accessories, structured accessory evidence and appropriate eBay category suggestions. It recognizes more lens labels, focus drives and verified optical editions. A mismatched kit identifier remains in review. Existing draft, preflight, live verification, pricing, inventory and order controls are unchanged.

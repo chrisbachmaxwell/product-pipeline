@@ -18,6 +18,7 @@ import {
   type Incident,
 } from './incident-watchdog.js';
 import { OPERATOR_DATA_SKIP_REASONS } from './publish-all.js';
+import { publishVerificationNote, safeSpecificsNote } from './publish-specifics.js';
 
 const NOW = Date.parse('2026-09-25T20:00:00.000Z');
 const FRESH = new Date(NOW - 60_000).toISOString();
@@ -610,6 +611,39 @@ describe('PRICE_SYNC_REJECTED (L87)', () => {
 });
 
 describe('PUBLISH_ITEM_BLOCKED (self-healing publish path)', () => {
+  it('names the differing fixed-label specifics per SKU without changing the incident id (#326)', () => {
+    const mismatch = (differences: unknown[]) => publishVerificationNote({
+      listingId: '123456789012', unresolvedCode: 'CREATE_SPECIFICS_MISMATCH', specificsStatus: 'mismatch',
+      specificsDifferences: differences,
+    })!;
+    const items = [
+      { sku: 'SEL85F18-U969', status: 'failed', reason: mismatch([{ field: 'Focal Length', source: 'listing', reason: 'catalog' }]) },
+      { sku: 'A031E-U765', status: 'failed', reason: mismatch([
+        { field: 'Model', source: 'listing', reason: 'different' },
+        { field: 'PRIVATE_KEY', source: 'inventory', reason: 'missing' }]) },
+      // Hand-built text outside the exact grammar is never echoed.
+      { sku: 'X-1', status: 'failed', reason: 'Live on eBay. Check item specifics (SECRET 99 differs on listing) in Seller Hub. Do not publish again or clear the offer.' },
+      ...Array.from({ length: 7 }, (_, index) => ({ sku: 'N-' + index, status: 'failed', reason: mismatch([]) })),
+    ];
+    const [block] = publishBlockCandidates(items);
+    expect(block!.id).toBe('PUBLISH_ITEM_BLOCKED:Live on eBay. Check item specifics');
+    expect(block!.title).toBe('10 items — Live on eBay. Check item specifics in Seller Hub. Do not publish again.');
+    expect(block!.detail).toContain('- SEL85F18-U969: Live on eBay. Check item specifics (Focal Length catalog differs on listing)');
+    expect(block!.detail).toContain('- A031E-U765: Live on eBay. Check item specifics (Model differs on listing, Other field missing on inventory)');
+    expect(block!.detail).toContain('- X-1: Live on eBay. Check item specifics\n');
+    expect(block!.detail).toContain('- and 2 more');
+    expect(block!.detail).not.toMatch(/PRIVATE_KEY|SECRET|123456789012/);
+  });
+
+  it('accepts only the exact note grammar', () => {
+    const tail = ' in Seller Hub. Do not publish again or clear the offer.';
+    expect(safeSpecificsNote('Live on eBay. Check item specifics (Brand missing on inventory)' + tail)).toBe('Brand missing on inventory');
+    expect(safeSpecificsNote('Live on eBay. Check item specifics (Brand missing on ebay)' + tail)).toBeNull();
+    expect(safeSpecificsNote('Live on eBay. Check item specifics (Brand missing on listing), x' + tail)).toBeNull();
+    expect(safeSpecificsNote('Live on eBay. Check item specifics (A missing on listing, B missing on listing, C missing on listing, D missing on listing)' + tail)).toBeNull();
+    expect(safeSpecificsNote('Live on eBay. Check item specifics' + tail)).toBeNull();
+  });
+
   it('asks for verification without suggesting another publish for possible or confirmed listings', () => {
     const blocks = publishBlockCandidates([
       { sku: 'A', status: 'failed', reason: 'Live on eBay. Check the description in Seller Hub.' },
