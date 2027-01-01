@@ -346,6 +346,11 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2027-01-01 — Publish an accessory after its Shopify SKU is corrected (#328)
+
+Publish All kept skipping `ATOMNJAV01-UB66` after staff corrected its SKU from `ATOMACCKT4-UB66`. The draft belongs to the Shopify variant, so the earlier revision still carried the MPN taken from the old SKU. That MPN conflicted with the corrected part number. Draft review now replaces only that exact stale MPN and prepares Type and Model from the current Shopify data. Operator-entered MPNs, barcode and brand conflicts stay in review. The message now names the field to correct. No change to preflight, dispatch, verification, pricing, inventory or orders. See L166.
+
+
 ### 2026-12-31 — Prepare accessory and lens specifics before Publish All
 
 The stopped batch exposed missing accessory types, models and microphone form factors. Draft preparation now checks reviewed Canon, DJI, Atomos and Sigma accessories, structured accessory evidence and appropriate eBay category suggestions. It recognizes more lens labels, focus drives and verified optical editions. A mismatched kit identifier remains in review. Existing draft, preflight, live verification, pricing, inventory and order controls are unchanged.

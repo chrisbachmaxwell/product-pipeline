@@ -724,8 +724,25 @@ export async function reviewCreateSpecifics(basis: ListingDraftBasis, revision: 
 function reviewRevision(basis: ListingDraftBasis, revision: ListingRevision | null, readSchema?: SchemaReader, research?: DraftResearch) {
   return reviewNewListing(basis, {
     title: currentDraft(revision, 'title'), category: currentDraft(revision, 'category'),
-    item_specifics: currentDraft(revision, 'item_specifics'),
+    item_specifics: currentDraft(revision, 'item_specifics'), savedSku: revision?.identity.rawSku ?? null,
   }, revision?.fields.find(f => f.field === 'item_specifics')?.proposedValue ?? null, readSchema, research);
+}
+
+// Incident #328: a save that carries the previous revision's MPN unchanged
+// is checked against the SKU that revision was saved under. A newly typed
+// MPN is the operator's and is never treated as stale.
+function carriedForwardSku(itemSpecifics: string | null, previous: ListingRevision | null): string | null {
+  const saved = currentDraft(previous, 'item_specifics');
+  if (!previous || !itemSpecifics || !saved) return null;
+  const mpn = (raw: string) => {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const name = Object.keys(parsed).find(key => key.trim().toLowerCase() === 'mpn');
+      return name ? JSON.stringify(parsed[name]) : null;
+    } catch { return null; }
+  };
+  const carried = mpn(itemSpecifics);
+  return carried !== null && carried === mpn(saved) ? previous.identity.rawSku : null;
 }
 
 export type ListingDraftServiceDependencies = Readonly<{
@@ -774,6 +791,11 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
     if (typeof value !== 'string' || value.length === 0) return unavailable('store_path_missing');
     return value;
   }
+  function latestRevision(basis: Basis): ListingRevision | null {
+    const store = openReadOnly({ databasePath: path(), expectedScope: LISTING_DRAFT_SCOPE });
+    try { return store.getLatestRevision(basis.identity.shopifyVariantGid); }
+    finally { store.close(); }
+  }
   function preflight(): void {
     const store = openReadOnly({ databasePath: path(), expectedScope: LISTING_DRAFT_SCOPE });
     store.close();
@@ -806,6 +828,7 @@ export function createListingDraftService(dependencies: ListingDraftServiceDepen
         const prepared = await reviewNewListing(basis, {
           title: request.draft.title, category: request.draft.category,
           item_specifics: request.draft.itemSpecifics,
+          savedSku: carriedForwardSku(request.draft.itemSpecifics, latestRevision(basis)),
         }, request.draft.itemSpecifics, dependencies.readSchema, research);
         const store = openWritable({ databasePath: path(), expectedScope: LISTING_DRAFT_SCOPE });
         try {
