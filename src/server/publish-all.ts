@@ -48,6 +48,7 @@ import {
   type PriorApproval, UNRESOLVED_CREATE_STUCK_MS,
 } from './publish-replay.js';
 import { createProcessStepRunner, substituteArgv, type StepRunner } from './order-import-trigger.js';
+import { ATOMOS_KIT_CONFLICT } from './accessory-facts.js';
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
@@ -335,6 +336,24 @@ const NO_SHOPIFY_TITLE = 'The item has no title in Shopify — add one there and
  * shows them to the operator but does not send them to the fix agent.
  */
 export const OPERATOR_DATA_SKIP_REASONS: readonly string[] = Object.freeze([NO_SHOPIFY_PHOTOS, NO_SHOPIFY_TITLE]);
+
+/**
+ * Draft-review conflicts between the Shopify title and the Shopify part
+ * number or barcode (incident #324, L164). Publishing would attach one
+ * product's specifics to another product's identifiers, so no code change
+ * may clear them. The `Required by eBay` notes that follow are the
+ * consequence: the conflicting facts were deliberately not filled.
+ */
+const OPERATOR_DATA_REVIEW_CONFLICTS: readonly string[] = Object.freeze([ATOMOS_KIT_CONFLICT]);
+
+/** True when only the operator's store data can clear this skip reason. */
+export function isOperatorDataSkip(reason: string): boolean {
+  if (OPERATOR_DATA_SKIP_REASONS.includes(reason)) return true;
+  const conflict = OPERATOR_DATA_REVIEW_CONFLICTS.find((text) => reason.startsWith(text));
+  if (!conflict) return false;
+  const rest = reason.slice(conflict.length).trim();
+  return rest === '' || /^Required by eBay: [^.]+\.$/u.test(rest);
+}
 
 /**
  * Fit a store title into eBay's 80 characters (incident #180). The create

@@ -346,6 +346,10 @@ Test files: `src/services/__tests__/`
 
 ## Recent Changes
 
+### 2027-01-01 — Show the Atomos kit-identifier conflict to the operator (incident #324)
+
+ATOMACCKT4-UB66 is titled as the Ninja V monitor, but its Shopify part number identifies the five-inch accessory kit. Draft review correctly blocks it, as L164 requires. The watchdog recognized only the no-photos and no-title skips as store data, so it sent this skip to the fix agent after every run. `isOperatorDataSkip` now classifies this exact conflict, optionally followed by a `Required by eBay` note, as operator data. The watchdog shows the operator how to correct the record in Shopify and stops filing fix issues for it. Specifics preparation, draft review, preflight, dispatch, verification and order controls are unchanged. Regression test: `src/server/incident-watchdog.test.ts`. Checks: `npx tsc --noEmit` is clean. `npx vitest run` passes except the 9 known `src/credential-admin` environmental failures (L6).
+
 ### 2026-12-31 — Prepare accessory and lens specifics before Publish All
 
 The stopped batch exposed missing accessory types, models and microphone form factors. Draft preparation now checks reviewed Canon, DJI, Atomos and Sigma accessories, structured accessory evidence and appropriate eBay category suggestions. It recognizes more lens labels, focus drives and verified optical editions. A mismatched kit identifier remains in review. Existing draft, preflight, live verification, pricing, inventory and order controls are unchanged.

@@ -18,6 +18,7 @@ import {
   type Incident,
 } from './incident-watchdog.js';
 import { OPERATOR_DATA_SKIP_REASONS } from './publish-all.js';
+import { ATOMOS_KIT_CONFLICT } from './accessory-facts.js';
 
 const NOW = Date.parse('2026-09-25T20:00:00.000Z');
 const FRESH = new Date(NOW - 60_000).toISOString();
@@ -643,6 +644,24 @@ describe('PUBLISH_ITEM_BLOCKED (self-healing publish path)', () => {
     expect(publishBlockCandidates([
       { sku: 'A-1', status: 'failed', reason: 'Preflight refused A-1: CREATE_IDENTITY_MISMATCH' },
     ])[0]).toMatchObject({ operatorOnly: false });
+  });
+
+  it('keeps a Shopify kit-identifier conflict with the operator, not the fix agent (incident #324)', () => {
+    const reason = `${ATOMOS_KIT_CONFLICT} Required by eBay: Type, Model.`;
+    const [kit] = publishBlockCandidates([{ sku: 'ATOMACCKT4-UB66', status: 'skipped', reason }]);
+    expect(kit).toMatchObject({ operatorOnly: true, sku: 'ATOMACCKT4-UB66' });
+    expect(kit!.detail).toContain('only you can change');
+    expect(publishBlockCandidates([{ sku: 'ATOMACCKT4-UB66', status: 'skipped', reason: ATOMOS_KIT_CONFLICT }])[0])
+      .toMatchObject({ operatorOnly: true });
+    // Any other review note may be a pipeline defect and still goes to the fix agent.
+    for (const other of [
+      `${ATOMOS_KIT_CONFLICT} Check the eBay category for this accessory.`,
+      'Required by eBay: Type, Model.',
+      'Check the accessory title, brand and identifiers against Shopify.',
+    ]) {
+      expect(publishBlockCandidates([{ sku: 'X-1', status: 'skipped', reason: other }])[0])
+        .toMatchObject({ operatorOnly: false });
+    }
   });
 
   it('is silent when every item published', () => {

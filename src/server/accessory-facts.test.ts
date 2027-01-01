@@ -3,6 +3,7 @@ import type { EbayCategorySchema } from './filter-category-aspects.js';
 import { createListingDefaultsReader } from './listing-defaults.js';
 import { preparePhotoSpecifics, type PhotoInput } from './photo-specifics.js';
 import { prepareResearchedSpecifics } from './photo-research.js';
+import { ATOMOS_KIT_CONFLICT } from './accessory-facts.js';
 
 function schema(categoryId: string, name = 'Type', values: string[] = []): EbayCategorySchema {
   return { categoryId, available: true, aspects: [
@@ -42,7 +43,7 @@ describe('accessory draft preparation', () => {
     const kit = unit('Atomos Ninja V 5" Recording Monitor', 'ATOMACCKT4', '814164022903', '21517');
     const result = await prepareResearchedSpecifics({ ...kit, existing: { Type: ['Video Monitor'] } },
       schema('21517', 'Model'), read);
-    expect(result.review[0]).toContain('accessory kit');
+    expect(result.review[0]).toBe(ATOMOS_KIT_CONFLICT);
     expect(result.additions).toEqual({});
     expect(read).not.toHaveBeenCalled();
   });
