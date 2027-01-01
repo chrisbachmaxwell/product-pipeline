@@ -20,6 +20,7 @@ import { info, warn } from '../utils/logger.js';
 import { sendIncidentEmail } from './incident-email.js';
 import { MAX_LIVE_LISTING_SNAPSHOT_AGE_MS } from './live-listing-catalog.js';
 import { getPublishAllStatus, OPERATOR_DATA_SKIP_REASONS } from './publish-all.js';
+import { safeSpecificsNote } from './publish-specifics.js';
 import { lastOrderImportFailure } from './order-import-trigger.js';
 import {
   readIncidentLedgerSignalsFromArgv,
@@ -148,7 +149,7 @@ function liveVerificationTitle(sku: string, code: CreateCheckCode): string {
 export function publishBlockCandidates(
   items: ReadonlyArray<{ sku: string; status: string; reason?: string }>,
 ): Array<Pick<Incident, 'id' | 'severity' | 'code' | 'sku' | 'title' | 'detail' | 'operatorOnly'>> {
-  const groups = new Map<string, Array<{ sku: string; reason: string }>>();
+  const groups = new Map<string, Array<{ sku: string; reason: string; note?: string }>>();
   for (const item of items) {
     if (item.status !== 'failed' && item.status !== 'skipped') continue;
     const reason = (item.reason ?? item.status).slice(0, 400);
@@ -162,7 +163,10 @@ export function publishBlockCandidates(
       .trim()
       .slice(0, 80);
     const group = groups.get(reasonClass) ?? [];
-    group.push({ sku: item.sku, reason: verification ?? reason });
+    // Keep the fixed-label field note (#326). Without it the issue could not
+    // say which item specific the post-create check found different.
+    const note = verification ? safeSpecificsNote(reason) : null;
+    group.push({ sku: item.sku, reason: verification ?? reason, ...(note ? { note } : {}) });
     groups.set(reasonClass, group);
   }
   return [...groups.entries()].map(([reasonClass, group]) => {
@@ -186,7 +190,9 @@ export function publishBlockCandidates(
         : 'The last Publish All run skipped or failed these items for the same cause. '
           + 'Find the root cause in the publish path and fix it so the next run publishes them '
           + 'without manual work.\n')
-        + group.slice(0, 8).map((entry) => `- ${entry.sku}: ${entry.reason}`).join('\n'),
+        + group.slice(0, 8).map((entry) =>
+          `- ${entry.sku}: ${entry.reason}${entry.note ? ` (${entry.note})` : ''}`).join('\n')
+        + (group.length > 8 ? `\n- and ${group.length - 8} more` : ''),
       operatorOnly,
     };
   });

@@ -29,3 +29,24 @@ export function publishVerificationNote(result: Record<string, unknown> | null):
   }
   return 'Live on eBay. Check item specifics ' + (notes.size ? '(' + [...notes].join(', ') + ') ' : '') + guidance;
 }
+
+const NOTE_REASON = / (missing|differs|catalog differs) on (listing|inventory)$/;
+
+/** The field note inside a publish warning, re-validated against the exact
+ * grammar `publishVerificationNote` produces: at most three fixed labels,
+ * fixed reasons and fixed sources. Anything else returns null so the
+ * incident text can never carry an operator key or a provider value. */
+export function safeSpecificsNote(reason: string): string | null {
+  const match = /^Live on eBay\. Check item specifics \(([^()]{1,200})\) in Seller Hub\. Do not publish again or clear the offer\.$/
+    .exec(reason);
+  if (!match) return null;
+  const notes = match[1]!.split(', ');
+  if (notes.length > 3) return null;
+  for (const note of notes) {
+    const tail = NOTE_REASON.exec(note);
+    if (!tail) return null;
+    const label = note.slice(0, tail.index);
+    if (label !== 'Other field' && photoFieldLabel(label) !== label) return null;
+  }
+  return notes.join(', ');
+}
