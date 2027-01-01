@@ -256,6 +256,87 @@ describe('local listing draft service', () => {
     } finally { persisted.close(); }
   });
 
+  describe('incident #328: a draft saved before a Shopify SKU correction', () => {
+    const monitor = 'Atomos Ninja V 5" Recording Monitor (#UB66) *USED*';
+    const readSchema = async (categoryId: string) => ({
+      available: true, categoryId, aspects: [...['Type', 'Model'].map(name => ({
+        name, required: true, mode: 'SELECTION_ONLY' as const, cardinality: 'SINGLE' as const,
+        values: name === 'Type' ? ['Video Monitor'] : ['Ninja V'] })),
+      { name: 'MPN', required: false, mode: 'FREE_TEXT' as const, cardinality: 'SINGLE' as const, values: [] }],
+    });
+    function unit(sku: string, mpn: string, upc: string): ListingWorkspaceDto {
+      return {
+        ...workspace({ listed: false, title: monitor, sku }),
+        shopifyContent: { variantSku: sku, brand: 'Atomos', mpn, upc, imageUrls: [], descriptionHtml: null },
+        listingDefaults: { categoryId: '21517', categoryName: 'Monitors', conditionId: '3000',
+          conditionDescription: 'Excellent', fulfillmentPolicyId: '123', returnPolicyId: '456',
+          paymentPolicyId: '789', merchantLocationKey: 'main' },
+      };
+    }
+    async function savedUnderKitSku(db: string, specifics: Record<string, string[]>) {
+      const kit = unit('ATOMACCKT4-UB66', 'ATOMACCKT4', '814164022903');
+      const service = createListingDraftService({ readSchema, readWorkspace: async () => kit,
+        databasePath: () => db, writerInstanceReady: () => true });
+      const dto = await service.get(kit.catalog.id, true);
+      expect(dto.specificsReview?.review[0]).toContain('accessory kit');
+      const request = body({ sourceDigest: dto.base.sourceDigest, ebayDigest: dto.base.ebayDigest }, null);
+      await service.save(parseSaveListingDraftRequest({ ...request,
+        draft: { ...request.draft, itemSpecifics: JSON.stringify(specifics) } }), 'publish-all-aspect-agent');
+    }
+    function latest(db: string, variant: string) {
+      const store = openListingControlStoreReadOnly({ databasePath: db, expectedScope: LISTING_DRAFT_SCOPE });
+      try { return store.getLatestRevision(variant)!; } finally { store.close(); }
+    }
+
+    it('replaces the MPN derived from the old SKU and prepares the corrected monitor', async () => {
+      const db = databasePath();
+      await savedUnderKitSku(db, { Brand: ['Atomos'], MPN: ['ATOMACCKT4'] });
+      const current = unit('ATOMNJAV01-UB66', 'ATOMNJAV01', '814164021173');
+      const service = createListingDraftService({ readSchema, readWorkspace: async () => current,
+        databasePath: () => db, writerInstanceReady: () => true });
+      const dto = await service.get(current.catalog.id, true);
+      expect(dto.specificsReview).toMatchObject({ review: [], changed: true });
+      // Publish All saves the carried-forward draft value (draftPayload).
+      const request = body({ sourceDigest: dto.base.sourceDigest, ebayDigest: dto.base.ebayDigest }, null);
+      const saved = await service.save(parseSaveListingDraftRequest({ ...request,
+        expectedRevisionDigest: dto.revision!.revisionDigest,
+        draft: { ...request.draft, itemSpecifics: dto.sections.content.itemSpecifics.draft } }), 'publish-all-specifics');
+      expect(saved.specificsReview).toMatchObject({ review: [], changed: false });
+      const revision = latest(db, dto.identity.shopifyVariantGid);
+      expect(revision.identity.rawSku).toBe('ATOMNJAV01-UB66');
+      expect(JSON.parse(revision.fields.find(f => f.field === 'item_specifics')!.proposedValue!)).toEqual({
+        Brand: ['Atomos'], MPN: ['ATOMNJAV01'], Model: ['Ninja V'], Type: ['Video Monitor'],
+      });
+      expect(await reviewCreateSpecifics(deriveListingDraftBasis(current), revision, readSchema))
+        .toMatchObject({ changed: false, review: [] });
+    });
+
+    it('keeps a kit barcode and an operator-typed MPN in review with the exact conflict', async () => {
+      const db = databasePath();
+      await savedUnderKitSku(db, { Brand: ['Atomos'], MPN: ['ATOMACCKT4'] });
+      const barcode = unit('ATOMNJAV01-UB66', 'ATOMNJAV01', '814164022903');
+      const stillKit = createListingDraftService({ readSchema, readWorkspace: async () => barcode,
+        databasePath: () => db, writerInstanceReady: () => true });
+      expect((await stillKit.get(barcode.catalog.id, true)).specificsReview?.review)
+        .toContain('Check the accessory title, brand and identifiers against Shopify. The Shopify barcode is not 814164021173.');
+
+      const other = databasePath();
+      await savedUnderKitSku(other, { Brand: ['Atomos'], MPN: ['OPERATOR-PART'] });
+      const current = unit('ATOMNJAV01-UB66', 'ATOMNJAV01', '814164021173');
+      const service = createListingDraftService({ readSchema, readWorkspace: async () => current,
+        databasePath: () => other, writerInstanceReady: () => true });
+      const dto = await service.get(current.catalog.id, true);
+      expect(dto.specificsReview?.review)
+        .toContain('Check the accessory title, brand and identifiers against Shopify. The saved MPN differs from ATOMNJAV01.');
+      // A save that changes the carried MPN is the operator's and stays in review.
+      const request = body({ sourceDigest: dto.base.sourceDigest, ebayDigest: dto.base.ebayDigest }, null);
+      const saved = await service.save(parseSaveListingDraftRequest({ ...request,
+        expectedRevisionDigest: dto.revision!.revisionDigest,
+        draft: { ...request.draft, itemSpecifics: JSON.stringify({ Brand: ['Atomos'], MPN: ['ATOMACCKT4'] }) } }), 'shopify-user:1');
+      expect(saved.specificsReview?.review.join(' ')).toContain('The saved MPN differs from ATOMNJAV01.');
+    });
+  });
+
   it('accepts only the nested semantic base and strict editable contract', () => {
     const digest = `sha256:${'a'.repeat(64)}`;
     expect(parseSaveListingDraftRequest(body({ sourceDigest: digest, ebayDigest: digest })).base)

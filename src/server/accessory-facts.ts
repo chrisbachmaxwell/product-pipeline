@@ -88,13 +88,20 @@ export function accessoryFacts(input: PhotoInput, rows: string[], schema: EbayCa
     .some(([key, values]) => fold(key) === name && values.some(v => !valid(v)));
   const brandMatches = (v: string) => fold(v) === fold(item.brand);
   const partMatches = (v: string) => fold(v) === fold(item.mpn!);
-  if (!input.brand || !brandMatches(input.brand) || conflicts('brand', brandMatches)
-    || (input.draftTitle && match(input.draftTitle) !== item)
-    || (item.mpn && ((!input.mpn && !input.upc) || (input.mpn && !partMatches(input.mpn)) || conflicts('mpn', partMatches)))
-    || (item.upc && ((input.upc && !sameBarcode(input.upc)) || conflicts('upc', sameBarcode) || conflicts('ean', sameBarcode)))) {
+  // Name the exact conflict so the operator can correct it (incident #328).
+  const conflict = !input.brand || !brandMatches(input.brand) ? 'The Shopify brand is not ' + item.brand + '.'
+    : conflicts('brand', brandMatches) ? 'The saved Brand differs from ' + item.brand + '.'
+    : input.draftTitle && match(input.draftTitle) !== item ? 'The draft title names a different product.'
+    : item.mpn && !input.mpn && !input.upc ? 'Shopify has no part number or barcode for this item.'
+    : item.mpn && input.mpn && !partMatches(input.mpn) ? 'The Shopify part number is not ' + item.mpn + '.'
+    : item.mpn && conflicts('mpn', partMatches) ? 'The saved MPN differs from ' + item.mpn + '.'
+    : item.upc && input.upc && !sameBarcode(input.upc) ? 'The Shopify barcode is not ' + item.upc + '.'
+    : item.upc && (conflicts('upc', sameBarcode) || conflicts('ean', sameBarcode)) ? 'The saved UPC or EAN differs from ' + item.upc + '.'
+    : null;
+  if (conflict) {
     review.push(item.mpn === 'ATOMNJAV01' && input.mpn === 'ATOMACCKT4'
       ? 'Check the Atomos item. The title says Ninja V monitor but ATOMACCKT4 identifies an accessory kit.'
-      : 'Check the accessory title, brand and identifiers against Shopify.');
+      : 'Check the accessory title, brand and identifiers against Shopify. ' + conflict);
     return facts;
   }
   if (!schema?.available || schema.categoryId !== input.categoryId || !item.categories.includes(input.categoryId)) {
